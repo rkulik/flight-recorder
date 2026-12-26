@@ -1,0 +1,40 @@
+[Unit]
+Description=Flight Recorder: records what changes on this server
+Documentation=https://github.com/rkulik/flight-recorder
+Wants=dbus.socket
+After=dbus.socket
+
+[Service]
+ExecStart=/usr/bin/flight-recorder record
+User=flight-recorder
+Group=flight-recorder
+StateDirectory=flight-recorder
+StateDirectoryMode=0755
+UMask=0022
+Environment=GOMEMLIMIT=35MiB
+Restart=always
+RestartSec=5
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=read-only
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+RestrictAddressFamilies=AF_INET AF_INET6 AF_NETLINK AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

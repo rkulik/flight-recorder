@@ -1,0 +1,36 @@
+version: "2"
+run:
+  build-tags: [container]
+linters:
+  default: standard
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - nilerr
+    - noctx
+    - revive
+    - rowserrcheck
+    - sqlclosecheck
+    - unconvert
+    - unparam
+  settings:
+    revive:
+      rules:
+        - name: exported
+          disabled: true
+        - name: import-shadowing
+        - name: early-return
+        - name: indent-error-flow
+        - name: unused-parameter
+        - name: unused-receiver
+  exclusions:
+    rules:
+      - path: ^test/
+        linters: [gosec, noctx]
+formatters:
+  enable: [gofumpt, goimports]
+  settings:
+    goimports:
+      local-prefixes: [github.com/rkulik/flight-recorder]

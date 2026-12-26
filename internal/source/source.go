@@ -1,0 +1,50 @@
+// Package source defines what the recorder expects from everything it watches.
+package source
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+)
+
+type Area string
+
+const (
+	Network Area = "network"
+)
+
+// Observation says what one thing on the server looks like. A nil value means that it is gone.
+type Observation struct {
+	Area    Area
+	Subject string
+	Value   json.RawMessage
+}
+
+// Update carries observations that belong to the same moment.
+type Update struct {
+	Observations []Observation
+	// Complete lists subject prefixes that were read in full:
+	// known subjects with such a prefix that are not observed here are gone.
+	Complete []string
+}
+
+// Source watches one area. Run first emits what exists and then what changes.
+// It only returns when the context ends or when it can no longer be sure to see everything.
+// Emit returns once the update is stored.
+type Source interface {
+	Area() Area
+	Run(ctx context.Context, emit func(Update)) error
+}
+
+func Observe[Value any](area Area, subject string, value Value) (Observation, error) {
+	encoded, err := json.Marshal(value)
+	if err != nil {
+		return Observation{}, fmt.Errorf("encode %s: %w", subject, err)
+	}
+
+	return Observation{Area: area, Subject: subject, Value: encoded}, nil
+}
+
+func ObserveGone(area Area, subject string) Observation {
+	return Observation{Area: area, Subject: subject}
+}

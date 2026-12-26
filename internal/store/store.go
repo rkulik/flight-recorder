@@ -1,0 +1,220 @@
+// Package store keeps the recording in a SQLite database.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"time"
+
+	_ "modernc.org/sqlite" // registers the database driver
+
+	"github.com/rkulik/flight-recorder/internal/source"
+)
+
+const schemaVersion = 1
+
+// Times are Unix milliseconds in UTC. The id of a change gives the order, because the clock may jump.
+const schema = `
+CREATE TABLE sessions (
+	id        INTEGER PRIMARY KEY AUTOINCREMENT,
+	boot_id   TEXT NOT NULL,
+	started   INTEGER NOT NULL,
+	last_seen INTEGER NOT NULL,
+	ended     TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE changes (
+	id      INTEGER PRIMARY KEY AUTOINCREMENT,
+	session INTEGER NOT NULL REFERENCES sessions (id),
+	time    INTEGER NOT NULL,
+	area    TEXT NOT NULL,
+	subject TEXT NOT NULL,
+	before  TEXT,
+	after   TEXT,
+	kind    TEXT NOT NULL
+);
+CREATE INDEX changes_by_time ON changes (time);
+CREATE INDEX changes_by_subject ON changes (area, subject, id);
+`
+
+type Kind string
+
+const (
+	Initial       Kind = "initial"
+	Observed      Kind = "observed"
+	FoundAfterGap Kind = "found_after_gap"
+)
+
+type Change struct {
+	ID      int64
+	Session int64
+	Time    time.Time
+	Area    source.Area
+	Subject string
+	Before  json.RawMessage
+	After   json.RawMessage
+	Kind    Kind
+}
+
+type Store struct {
+	database *sql.DB
+}
+
+func Open(ctx context.Context, path string) (*Store, error) {
+	opened, err := open(path, "rwc")
+	if err != nil {
+		return nil, err
+	}
+	if err := opened.createSchema(ctx); err != nil {
+		_ = opened.Close()
+
+		return nil, err
+	}
+
+	return opened, nil
+}
+
+func OpenReadOnly(path string) (*Store, error) {
+	return open(path, "ro")
+}
+
+func open(path string, mode string) (*Store, error) {
+	options := url.Values{"mode": {mode}, "_pragma": {"busy_timeout(5000)", "foreign_keys(1)"}, "_txlock": {"deferred"}}
+	if mode == "ro" {
+		options.Add("_pragma", "query_only(1)")
+	} else {
+		options.Set("_txlock", "immediate")
+	}
+	database, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Path: path, RawQuery: options.Encode()}).String())
+	if err != nil {
+		return nil, fmt.Errorf("open recording: %w", err)
+	}
+	database.SetMaxOpenConns(1)
+
+	return &Store{database: database}, nil
+}
+
+func (s *Store) Close() error {
+	return s.database.Close()
+}
+
+func (s *Store) createSchema(ctx context.Context) error {
+	var version int
+	if err := s.database.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return fmt.Errorf("read schema version: %w", err)
+	}
+	if version == schemaVersion {
+		return nil
+	}
+	if version != 0 {
+		return fmt.Errorf("the recording has schema version %d, this program knows %d", version, schemaVersion)
+	}
+
+	return s.write(ctx, func(transaction *sql.Tx) error {
+		_, err := transaction.ExecContext(ctx, fmt.Sprintf("%s PRAGMA user_version = %d;", schema, schemaVersion))
+
+		return err
+	})
+}
+
+func (s *Store) write(ctx context.Context, apply func(*sql.Tx) error) error {
+	transaction, err := s.database.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("write recording: %w", err)
+	}
+	if err := apply(transaction); err != nil {
+		return fmt.Errorf("write recording: %w", errors.Join(err, ignoreDone(transaction.Rollback())))
+	}
+	if err := transaction.Commit(); err != nil {
+		return fmt.Errorf("write recording: %w", errors.Join(err, ignoreDone(transaction.Rollback())))
+	}
+
+	return nil
+}
+
+func ignoreDone(err error) error {
+	if errors.Is(err, sql.ErrTxDone) {
+		return nil
+	}
+
+	return err
+}
+
+func (s *Store) BeginSession(ctx context.Context, bootID string, now time.Time) (int64, error) {
+	var id int64
+	err := s.write(ctx, func(transaction *sql.Tx) error {
+		return transaction.QueryRowContext(ctx,
+			"INSERT INTO sessions (boot_id, started, last_seen) VALUES (?, ?, ?) RETURNING id",
+			bootID, now.UnixMilli(), now.UnixMilli()).Scan(&id)
+	})
+
+	return id, err
+}
+
+func (s *Store) AddChanges(ctx context.Context, session int64, now time.Time, changes []Change) error {
+	return s.write(ctx, func(transaction *sql.Tx) error {
+		for _, change := range changes {
+			_, err := transaction.ExecContext(ctx,
+				"INSERT INTO changes (session, time, area, subject, before, after, kind) VALUES (?, ?, ?, ?, ?, ?, ?)",
+				session, change.Time.UnixMilli(), change.Area, change.Subject,
+				encodeValue(change.Before), encodeValue(change.After), change.Kind)
+			if err != nil {
+				return err
+			}
+		}
+		_, err := transaction.ExecContext(ctx, "UPDATE sessions SET last_seen = ? WHERE id = ?", now.UnixMilli(), session)
+
+		return err
+	})
+}
+
+// ReadLatest returns the newest change of everything that still exists.
+func (s *Store) ReadLatest(ctx context.Context) ([]Change, error) {
+	return s.readChanges(ctx, `SELECT id, session, time, area, subject, before, after, kind FROM changes
+		WHERE id IN (SELECT max(id) FROM changes GROUP BY area, subject) AND after IS NOT NULL ORDER BY id`)
+}
+
+func (s *Store) ReadPeriod(ctx context.Context, from time.Time, to time.Time) ([]Change, error) {
+	return s.readChanges(ctx, `SELECT id, session, time, area, subject, before, after, kind FROM changes
+		WHERE time >= ? AND time <= ? AND kind != ? ORDER BY id`, from.UnixMilli(), to.UnixMilli(), Initial)
+}
+
+func (s *Store) readChanges(ctx context.Context, query string, arguments ...any) ([]Change, error) {
+	rows, err := s.database.QueryContext(ctx, query, arguments...)
+	if err != nil {
+		return nil, fmt.Errorf("read recording: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var changes []Change
+	for rows.Next() {
+		var change Change
+		var milliseconds int64
+		var before, after sql.NullString
+		if err := rows.Scan(&change.ID, &change.Session, &milliseconds, &change.Area, &change.Subject, &before, &after, &change.Kind); err != nil {
+			return nil, fmt.Errorf("read recording: %w", err)
+		}
+		change.Time = time.UnixMilli(milliseconds)
+		change.Before, change.After = decodeValue(before), decodeValue(after)
+		changes = append(changes, change)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read recording: %w", err)
+	}
+
+	return changes, nil
+}
+
+func encodeValue(value json.RawMessage) sql.NullString {
+	return sql.NullString{String: string(value), Valid: value != nil}
+}
+
+func decodeValue(value sql.NullString) json.RawMessage {
+	if !value.Valid {
+		return nil
+	}
+
+	return json.RawMessage(value.String)
+}
