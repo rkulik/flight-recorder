@@ -1,0 +1,42 @@
+00:00:00 session 5b1f0c52-0000-4000-8000-000000000001
+00:00:00 system boot = {"started":"2026-02-27T08:12:31+01:00"}
+00:00:00 network link lo = {"up":true,"carrier":true,"mtu":65536}
+00:00:00 network link eth0 = {"up":true,"carrier":true,"hardware_address":"02:00:5e:10:00:10","mtu":1500}
+00:00:00 network address 127.0.0.1/8 dev lo = {"address":"127.0.0.1/8","device":"lo","scope":"host"}
+00:00:00 network address 192.0.2.10/24 dev eth0 = {"address":"192.0.2.10/24","device":"eth0","scope":"universe"}
+00:00:00 network route 192.0.2.0/24 dev eth0 metric 1002 = {"destination":"192.0.2.0/24","device":"eth0","source":"192.0.2.10","metric":1002}
+00:00:00 network route default dev eth0 metric 1002 = {"destination":"default","gateway":"192.0.2.1","device":"eth0","source":"192.0.2.10","metric":1002}
+00:00:00 network neighbour 192.0.2.1 dev eth0 = {"address":"192.0.2.1","hardware_address":"02:00:5e:10:00:01","device":"eth0"}
+00:00:00 network neighbour 192.0.2.20 dev eth0 = {"address":"192.0.2.20","hardware_address":"02:00:5e:10:00:20","device":"eth0"}
+00:00:00 services dbus.service = {"state":"running","started":"2026-02-27T07:12:38Z"}
+00:00:00 services dhcpcd.service = {"state":"running","started":"2026-02-27T07:12:40Z"}
+00:00:00 services flight-recorder.service = {"state":"running","started":"2026-02-27T07:12:41Z"}
+00:00:00 services ssh.service = {"state":"running","started":"2026-02-27T07:12:44Z"}
+00:00:00 services web.service = {"state":"running","started":"2026-02-27T07:12:46Z"}
+00:00:00 resources memory = {"status":"normal","limit":90,"unit":"%"}
+00:00:00 resources disk / = {"status":"normal","limit":90,"unit":"%"}
+00:00:00 resources temperature = {"status":"normal","limit":80,"unit":"°C"}
+00:00:00 connectivity name lookup = {"status":"working"}
+00:00:00 connectivity router = {"status":"reachable","address":"192.0.2.1"}
+06:31:07 services web.service =
+06:31:08 services web.service = {"state":"running","started":"2026-03-10T05:31:08Z"}
+12:18:55 network neighbour 192.0.2.34 dev eth0 = {"address":"192.0.2.34","hardware_address":"02:00:5e:10:00:34","device":"eth0"}
+17:41:22 network neighbour 192.0.2.77 dev eth0 = {"address":"192.0.2.77","hardware_address":"02:00:5e:10:00:77","device":"eth0"}
+17:44:52 network route 192.0.2.0/24 dev eth0 metric 1002 =
+17:44:52 network route default dev eth0 metric 1002 =
+17:45:19 connectivity router =
+17:45:29 connectivity name lookup = {"status":"failing"}
+18:00:33 services backup.service = {"state":"failed","result":"exit-code"}
+18:51:12 power lost
+18:55:09 session 5b1f0c52-0000-4000-8000-000000000002
+18:55:09 system boot = {"started":"2026-03-10T18:54:51+01:00","previous_shutdown":"not clean"}
+18:55:09 network route 192.0.2.0/24 dev eth0 metric 1002 = {"destination":"192.0.2.0/24","device":"eth0","source":"192.0.2.10","metric":1002}
+18:55:09 network route default dev eth0 metric 1002 = {"destination":"default","gateway":"192.0.2.1","device":"eth0","source":"192.0.2.10","metric":1002}
+18:55:09 services backup.service =
+18:55:09 services dbus.service = {"state":"running","started":"2026-03-10T17:54:58Z"}
+18:55:09 services dhcpcd.service = {"state":"running","started":"2026-03-10T17:55:00Z"}
+18:55:09 services flight-recorder.service = {"state":"running","started":"2026-03-10T17:55:08Z"}
+18:55:09 services ssh.service = {"state":"running","started":"2026-03-10T17:55:04Z"}
+18:55:09 services web.service = {"state":"running","started":"2026-03-10T17:55:06Z"}
+18:55:09 connectivity name lookup = {"status":"working"}
+18:55:09 connectivity router = {"status":"reachable","address":"192.0.2.1"}

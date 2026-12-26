@@ -1,0 +1,20 @@
+00:00:04 web rotated the access log
+06:31:07 web stopping for the daily reload
+06:31:08 web listening on port 8080
+11:12:40 dhcpcd eth0: renewed lease of 192.0.2.10 for 86400 seconds
+14:02:17 web GET /photos 200
+17:40:03 web GET /photos 200
+17:44:41 dhcpcd eth0: hardware address 02:00:5e:10:00:77 claims 192.0.2.10
+17:44:41 dhcpcd eth0: defending address 192.0.2.10
+17:44:52 dhcpcd eth0: hardware address 02:00:5e:10:00:77 claims 192.0.2.10
+17:44:52 dhcpcd eth0: 10 second defence failed for 192.0.2.10
+17:44:52 dhcpcd eth0: deleting route to 192.0.2.0/24
+17:44:52 dhcpcd eth0: deleting default route via 192.0.2.1
+17:46:10 web could not reach photos.example: network is unreachable
+18:00:31 backup starting the backup to backup.example with password=not-a-real-password
+18:00:33 backup could not look up backup.example, giving up
+18:55:00 dhcpcd eth0: soliciting a DHCP lease
+18:55:02 dhcpcd eth0: leased 192.0.2.10 for 86400 seconds
+18:55:02 dhcpcd eth0: adding route to 192.0.2.0/24
+18:55:02 dhcpcd eth0: adding default route via 192.0.2.1
+18:55:06 web listening on port 8080

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path/filepath"
 	"time"
 
 	_ "modernc.org/sqlite" // registers the database driver
@@ -122,6 +123,10 @@ func OpenReadOnly(path string) (*Store, error) {
 }
 
 func open(path string, mode string) (*Store, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, fmt.Errorf("open recording: %w", err)
+	}
 	options := url.Values{"mode": {mode}, "_pragma": {"busy_timeout(5000)", "foreign_keys(1)"}, "_txlock": {"deferred"}}
 	if mode == "ro" {
 		options.Add("_pragma", "query_only(1)")

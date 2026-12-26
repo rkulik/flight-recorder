@@ -17,6 +17,7 @@ import (
 	"github.com/rkulik/flight-recorder/internal/config"
 	"github.com/rkulik/flight-recorder/internal/mcpserver"
 	"github.com/rkulik/flight-recorder/internal/record"
+	"github.com/rkulik/flight-recorder/internal/replay"
 	"github.com/rkulik/flight-recorder/internal/source"
 	"github.com/rkulik/flight-recorder/internal/source/connectivity"
 	"github.com/rkulik/flight-recorder/internal/source/network"
@@ -36,7 +37,9 @@ const usage = `usage: flight-recorder <command>
 
   record   record what changes on this server (started by systemd)
   mcp      let an agent read the recording over standard input and output
-  version  print the version`
+  version  print the version
+
+  mcp --replay <directory>  answer from a prepared recording instead`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -48,6 +51,14 @@ func main() {
 }
 
 func run(ctx context.Context, arguments []string) error {
+	if len(arguments) == 3 && arguments[0] == "mcp" && arguments[1] == "--replay" {
+		server, err := replay.Load(arguments[2], version)
+		if err != nil {
+			return err
+		}
+
+		return server.Run(ctx, &mcp.StdioTransport{})
+	}
 	if len(arguments) != 1 {
 		return errors.New(usage)
 	}

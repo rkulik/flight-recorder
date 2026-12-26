@@ -127,7 +127,7 @@ func (j *Journal) read(ctx context.Context, arguments []string, accept func(entr
 		return err
 	}
 	if err := command.Wait(); err != nil {
-		if strings.Contains(problems.String(), "permission") {
+		if strings.Contains(problems.String(), "insufficient permissions") {
 			return ErrNotReadable
 		}
 
