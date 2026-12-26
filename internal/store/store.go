@@ -263,6 +263,13 @@ func (s *Store) ReadLatest(ctx context.Context) ([]Change, error) {
 		WHERE id IN (SELECT max(id) FROM changes GROUP BY area, subject) ORDER BY id`)
 }
 
+// ReadStateAt returns the newest change of everything up to a moment of a session, including what is gone.
+func (s *Store) ReadStateAt(ctx context.Context, session int64, moment time.Time) ([]Change, error) {
+	return s.readChanges(ctx, `SELECT id, session, time, area, subject, before, after, kind FROM changes
+		WHERE id IN (SELECT max(id) FROM changes WHERE session < ? OR (session = ? AND time <= ?) GROUP BY area, subject)
+		ORDER BY area, subject`, session, session, moment.UnixMilli())
+}
+
 // Period selects changes. Only those with an id above After are read, and no more than Limit.
 type Period struct {
 	From  time.Time

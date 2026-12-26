@@ -13,11 +13,17 @@ import (
 )
 
 const (
-	routePrefix     = "route "
-	addressPrefix   = "address "
-	linkPrefix      = "link "
-	neighbourPrefix = "neighbour "
+	RoutePrefix     = "route "
+	AddressPrefix   = "address "
+	LinkPrefix      = "link "
+	NeighbourPrefix = "neighbour "
+
+	DefaultIPv4 = "default"
+	DefaultIPv6 = "default (IPv6)"
 )
+
+// SubjectPrefixes starts with what matters most for reaching the server.
+var SubjectPrefixes = []string{RoutePrefix, AddressPrefix, LinkPrefix, NeighbourPrefix}
 
 type Route struct {
 	Destination string   `json:"destination"`
@@ -74,7 +80,7 @@ func (w *watcher) readAll() (source.Update, error) {
 	}
 
 	// Neighbours are not complete: the kernel forgets idle ones, which says nothing about them.
-	update := source.Update{Complete: []string{routePrefix, addressPrefix, linkPrefix}}
+	update := source.Update{Complete: []string{RoutePrefix, AddressPrefix, LinkPrefix}}
 	collect := func(observations []source.Observation, err error) error {
 		update.Observations = append(update.Observations, observations...)
 
@@ -82,7 +88,7 @@ func (w *watcher) readAll() (source.Update, error) {
 	}
 	for _, link := range links {
 		w.linkNames[link.Attrs().Index] = link.Attrs().Name
-		if err := collect(observe(linkPrefix+link.Attrs().Name, describeLink(link.Attrs()))); err != nil {
+		if err := collect(observe(LinkPrefix+link.Attrs().Name, describeLink(link.Attrs()))); err != nil {
 			return source.Update{}, err
 		}
 	}
@@ -125,10 +131,10 @@ func (w *watcher) convertLinkEvent(event netlink.LinkUpdate) ([]source.Observati
 	attributes := event.Attrs()
 	w.linkNames[attributes.Index] = attributes.Name
 	if event.Header.Type == unix.RTM_DELLINK {
-		return []source.Observation{source.ObserveGone(source.Network, linkPrefix+attributes.Name)}, nil
+		return []source.Observation{source.ObserveGone(source.Network, LinkPrefix+attributes.Name)}, nil
 	}
 
-	return observe(linkPrefix+attributes.Name, describeLink(attributes))
+	return observe(LinkPrefix+attributes.Name, describeLink(attributes))
 }
 
 func (w *watcher) convertNeighbourEvent(event netlink.NeighUpdate) ([]source.Observation, error) {
@@ -183,7 +189,7 @@ func (w *watcher) observeNeighbour(neighbour netlink.Neigh) ([]source.Observatio
 	}
 	device := w.nameLink(neighbour.LinkIndex)
 
-	return observe(neighbourPrefix+neighbour.IP.String()+" dev "+device, Neighbour{
+	return observe(NeighbourPrefix+neighbour.IP.String()+" dev "+device, Neighbour{
 		Address:         neighbour.IP.String(),
 		HardwareAddress: neighbour.HardwareAddr.String(),
 		Device:          device,
@@ -191,7 +197,7 @@ func (w *watcher) observeNeighbour(neighbour netlink.Neigh) ([]source.Observatio
 }
 
 func (w *watcher) nameRoute(route netlink.Route) string {
-	name := routePrefix + nameDestination(route)
+	name := RoutePrefix + nameDestination(route)
 	if route.Family == netlink.FAMILY_V6 && route.Gw != nil {
 		// Several IPv6 routers may offer the same route, which are separate routes to the kernel.
 		name += " via " + route.Gw.String()
@@ -211,7 +217,7 @@ func (w *watcher) nameRoute(route netlink.Route) string {
 }
 
 func (w *watcher) nameAddress(address net.IPNet, linkIndex int) string {
-	return addressPrefix + address.String() + " dev " + w.nameLink(linkIndex)
+	return AddressPrefix + address.String() + " dev " + w.nameLink(linkIndex)
 }
 
 // nameLink keeps names of removed links, because events about their routes and addresses may follow.
@@ -250,10 +256,10 @@ func nameDestination(route netlink.Route) string {
 		return route.Dst.String()
 	}
 	if route.Family == netlink.FAMILY_V6 {
-		return "default (IPv6)"
+		return DefaultIPv6
 	}
 
-	return "default"
+	return DefaultIPv4
 }
 
 func nameRouteType(routeType int) string {

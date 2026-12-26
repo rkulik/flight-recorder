@@ -26,6 +26,7 @@ type Server struct {
 
 func (s *Server) Run(ctx context.Context, transport mcp.Transport) error {
 	server := mcp.NewServer(&mcp.Implementation{Name: "flight-recorder", Title: "Flight Recorder", Version: s.Version}, nil)
+	s.addGetState(server)
 	s.addListChanges(server)
 
 	return server.Run(ctx, transport)

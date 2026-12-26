@@ -5,6 +5,7 @@ package container
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -107,6 +108,16 @@ func (s *server) connect() *mcp.ClientSession {
 	return session
 }
 
+type systemState struct {
+	Problems []struct {
+		Problem string `json:"problem"`
+		Subject string `json:"subject"`
+	} `json:"problems"`
+	Network []struct {
+		Subject string `json:"subject"`
+	} `json:"network"`
+}
+
 type changeList struct {
 	Changes []change `json:"entries"`
 }
@@ -127,7 +138,10 @@ type change struct {
 func (s *server) waitUntilRecording(session *mcp.ClientSession) {
 	s.t.Helper()
 	eventually(s.t, func() error {
-		_, err := call[changeList](session, "list_system_changes", map[string]any{"from": s.now()})
+		state, err := call[systemState](session, "get_system_state", nil)
+		if err == nil && len(state.Network) == 0 {
+			return errors.New("the network has not been recorded yet")
+		}
 
 		return err
 	})

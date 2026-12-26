@@ -63,3 +63,33 @@ func findGap(session *mcp.ClientSession, from string, reason string) error {
 
 	return fmt.Errorf("no gap because %q in %+v", reason, list.Changes)
 }
+
+func TestStateReportsAMissingRouteOnlyAfterItDisappeared(t *testing.T) {
+	t.Parallel()
+	server := startServer(t)
+	session := server.connect()
+	server.run(createLAN)
+	server.waitUntilRecording(session)
+	server.run("sleep 1")
+	before := server.now()
+	server.run("ip route del default && ip route del 192.0.2.0/24")
+
+	eventually(t, func() error {
+		state, err := call[systemState](session, "get_system_state", nil)
+		if err != nil {
+			return err
+		}
+		if len(state.Problems) != 2 {
+			return fmt.Errorf("want both missing routes, got %+v", state.Problems)
+		}
+
+		return nil
+	})
+	state, err := call[systemState](session, "get_system_state", map[string]any{"time": before})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Problems) != 0 {
+		t.Errorf("want no problems before the routes were removed, got %+v", state.Problems)
+	}
+}
