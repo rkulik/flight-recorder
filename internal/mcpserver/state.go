@@ -33,6 +33,19 @@ type systemState struct {
 	Network  []stateItem `json:"network"`
 	Services []stateItem `json:"services"`
 	System   []stateItem `json:"system"`
+
+	Resources    resourceState `json:"resources"`
+	Connectivity []stateItem   `json:"connectivity"`
+}
+
+type resourceState struct {
+	Measurement *measurement `json:"measurement,omitempty"`
+	Limits      []stateItem  `json:"limits"`
+}
+
+type measurement struct {
+	Time string `json:"time"`
+	source.Measurement
 }
 
 type stateItem struct {
@@ -80,7 +93,19 @@ func (s *Server) getState(ctx context.Context, input getStateInput) (*systemStat
 		return nil, err
 	}
 
-	return s.describeState(latest, moment, now)
+	described, err := s.describeState(latest, moment, now)
+	if err != nil {
+		return nil, err
+	}
+	measured, measuredAt, err := recording.ReadMeasurement(ctx, session.ID, moment)
+	if err != nil {
+		return nil, err
+	}
+	if measured != nil {
+		described.Resources.Measurement = &measurement{Time: formatTime(measuredAt), Measurement: *measured}
+	}
+
+	return described, nil
 }
 
 func findSession(sessions []store.Session, moment time.Time, now time.Time) (store.Session, error) {
@@ -114,7 +139,8 @@ func (s *Server) describeState(latest []store.Change, moment time.Time, now time
 	if err != nil {
 		return nil, err
 	}
-	failures, err := findFailedServices(latest)
+	problems := networkState.findProblems()
+	failures, err := findItemProblems(latest)
 	if err != nil {
 		return nil, err
 	}
@@ -123,8 +149,10 @@ func (s *Server) describeState(latest []store.Change, moment time.Time, now time
 		Time:         formatTime(moment),
 	}
 	budget := &budget{left: s.Settings.MaxAnswerLength}
-	described.Problems = fit(budget, append(networkState.findProblems(), failures...))
+	described.Problems = fit(budget, append(problems, failures...))
 	described.System = fit(budget, listItems(latest, source.System, []string{store.BootSubject}))
+	described.Resources.Limits = fit(budget, listItems(latest, source.Resources, []string{""}))
+	described.Connectivity = fit(budget, listItems(latest, source.Connectivity, []string{""}))
 	described.Network = fit(budget, listItems(latest, source.Network, network.SubjectPrefixes))
 	described.Services = fit(budget, listItems(latest, source.Services, []string{""}))
 	if budget.leftOut > 0 {

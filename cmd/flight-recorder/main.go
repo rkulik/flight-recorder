@@ -18,7 +18,9 @@ import (
 	"github.com/rkulik/flight-recorder/internal/mcpserver"
 	"github.com/rkulik/flight-recorder/internal/record"
 	"github.com/rkulik/flight-recorder/internal/source"
+	"github.com/rkulik/flight-recorder/internal/source/connectivity"
 	"github.com/rkulik/flight-recorder/internal/source/network"
+	"github.com/rkulik/flight-recorder/internal/source/resources"
 	"github.com/rkulik/flight-recorder/internal/source/services"
 	"github.com/rkulik/flight-recorder/internal/store"
 )
@@ -83,15 +85,19 @@ func runRecorder(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = recording.Close() }()
-	ticker := time.NewTicker(record.Interval)
-	defer ticker.Stop()
+	checker := &connectivity.Checker{LookupName: settings.LookupName}
 	recorder := &record.Recorder{
-		Store:     recording,
-		Sources:   []source.Source{network.New(), services.New()},
+		Store: recording,
+		Sources: []source.Source{
+			network.New(),
+			services.New(),
+			resources.New(settings.Limits, time.Tick(record.Interval), (&resources.Reader{}).Read),
+			connectivity.New(time.Tick(record.Interval), checker.Check),
+		},
 		BootID:    strings.TrimSpace(string(bootID)),
 		BootTime:  time.Now().Add(-clock.System{}.Uptime()),
 		Clock:     clock.System{},
-		Ticks:     ticker.C,
+		Ticks:     time.Tick(record.Interval),
 		Retention: settings.Retention(),
 
 		IsShuttingDown: services.IsShuttingDown,

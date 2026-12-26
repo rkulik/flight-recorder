@@ -49,8 +49,11 @@ func (s *session) checkClock() *interruption {
 }
 
 func (s *session) beat(ctx context.Context, retention time.Duration) error {
-	if err := s.write(ctx, nil); err != nil {
-		return err
+	// The last measurement or change may just have been a sign of life.
+	if s.clock.Uptime()-s.lastSeen >= Interval/2 {
+		if err := s.write(ctx, nil, nil); err != nil {
+			return err
+		}
 	}
 	if s.lastSeen-s.lastDeletion < deleteInterval {
 		return nil
@@ -83,7 +86,7 @@ func (s *session) storeStart(ctx context.Context, bootID string, started time.Ti
 
 	return s.write(ctx, []store.Change{{
 		Time: s.started, Area: key.area, Subject: key.subject, Before: s.known[key], After: encoded, Kind: kind,
-	}})
+	}}, nil)
 }
 
 // describeShutdown cannot tell what happened after the recorder was stopped on its own.
@@ -110,7 +113,7 @@ func (s *session) storeJump(ctx context.Context, jump clockJump) error {
 
 	return s.write(ctx, []store.Change{{
 		Time: jump.actual, Area: source.System, Subject: store.ClockSubject, Before: before, After: after, Kind: store.Observed,
-	}})
+	}}, nil)
 }
 
 func encodeTime(moment time.Time) (json.RawMessage, error) {
@@ -126,10 +129,10 @@ func (s *session) storeUpdate(ctx context.Context, delivered delivery) error {
 		}
 	}
 	changes := s.compare(delivered, kind)
-	if len(changes) == 0 {
+	if len(changes) == 0 && delivered.update.Measurement == nil {
 		return nil
 	}
-	if err := s.write(ctx, changes); err != nil {
+	if err := s.write(ctx, changes, delivered.update.Measurement); err != nil {
 		return err
 	}
 	for _, change := range changes {
@@ -144,9 +147,9 @@ func (s *session) storeUpdate(ctx context.Context, delivered delivery) error {
 	return nil
 }
 
-func (s *session) write(ctx context.Context, changes []store.Change) error {
+func (s *session) write(ctx context.Context, changes []store.Change, measurement *source.Measurement) error {
 	uptime := s.clock.Uptime()
-	if err := s.store.AddChanges(ctx, s.id, s.clock.Now(), changes); err != nil {
+	if err := s.store.Add(ctx, s.id, s.clock.Now(), changes, measurement); err != nil {
 		return err
 	}
 	s.lastSeen = uptime

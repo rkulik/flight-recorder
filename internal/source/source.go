@@ -32,6 +32,16 @@ type Update struct {
 	// Complete lists subject prefixes that were read in full:
 	// known subjects with such a prefix that are not observed here are gone.
 	Complete []string
+	// Measurement is optional.
+	Measurement *Measurement
+}
+
+// Measurement holds the values of one moment. Values the server cannot measure are nil.
+type Measurement struct {
+	ProcessorPercent   *float64 `json:"processor_percent,omitempty"`
+	MemoryPercent      float64  `json:"memory_percent"`
+	DiskPercent        float64  `json:"fullest_disk_percent"`
+	TemperatureCelsius *float64 `json:"temperature_celsius,omitempty"`
 }
 
 // Source watches one area. Run first emits what exists and then what changes.

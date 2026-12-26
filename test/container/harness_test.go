@@ -104,8 +104,14 @@ func (s *server) now() string {
 
 func (s *server) connect() *mcp.ClientSession {
 	s.t.Helper()
+
+	return s.connectAs("agent")
+}
+
+func (s *server) connectAs(user string) *mcp.ClientSession {
+	s.t.Helper()
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
-	command := exec.Command("docker", "exec", "--interactive", "--user", "agent", s.id, "flight-recorder", "mcp")
+	command := exec.Command("docker", "exec", "--interactive", "--user", user, s.id, "flight-recorder", "mcp")
 	command.Stderr = os.Stderr
 	session, err := client.Connect(context.Background(), &mcp.CommandTransport{Command: command}, nil)
 	if err != nil {
@@ -124,6 +130,10 @@ type systemState struct {
 	Network []struct {
 		Subject string `json:"subject"`
 	} `json:"network"`
+	Connectivity []struct {
+		Subject string         `json:"subject"`
+		Value   map[string]any `json:"value"`
+	} `json:"connectivity"`
 }
 
 type changeList struct {

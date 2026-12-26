@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/rkulik/flight-recorder/internal/source"
+	"github.com/rkulik/flight-recorder/internal/source/connectivity"
 	"github.com/rkulik/flight-recorder/internal/source/network"
+	"github.com/rkulik/flight-recorder/internal/source/resources"
 	"github.com/rkulik/flight-recorder/internal/source/services"
 	"github.com/rkulik/flight-recorder/internal/store"
 )
@@ -21,29 +23,70 @@ type problem struct {
 	Since   string `json:"since,omitempty"`
 }
 
-func findFailedServices(latest []store.Change) ([]problem, error) {
+// findItemProblems covers what can be told from a single value.
+func findItemProblems(latest []store.Change) ([]problem, error) {
+	explain := map[source.Area]func(string, json.RawMessage) (string, error){
+		source.Services:     explainService,
+		source.Resources:    explainLimit,
+		source.Connectivity: explainConnectivity,
+	}
 	var problems []problem
 	for _, change := range latest {
-		if change.Area != source.Services || change.After == nil {
+		explainArea, isExplained := explain[change.Area]
+		if !isExplained || change.After == nil {
 			continue
 		}
-		var service services.Service
-		if err := json.Unmarshal(change.After, &service); err != nil {
+		explanation, err := explainArea(change.Subject, change.After)
+		if err != nil {
 			return nil, fmt.Errorf("decode %s: %w", change.Subject, err)
 		}
-		found := problem{Area: string(source.Services), Subject: change.Subject, Since: formatTime(change.Time)}
-		switch service.State {
-		case services.StateFailed:
-			found.Problem = "the service failed: " + service.Result
-		case services.StateRestarting:
-			found.Problem = "the service failed and is about to be restarted: " + service.Result
-		default:
-			continue
+		if explanation != "" {
+			problems = append(problems, problem{
+				Problem: explanation, Area: string(change.Area), Subject: change.Subject, Since: formatTime(change.Time),
+			})
 		}
-		problems = append(problems, found)
 	}
 
 	return problems, nil
+}
+
+func explainService(_ string, value json.RawMessage) (string, error) {
+	var service services.Service
+	if err := json.Unmarshal(value, &service); err != nil {
+		return "", err
+	}
+	switch service.State {
+	case services.StateFailed:
+		return "the service failed: " + service.Result, nil
+	case services.StateRestarting:
+		return "the service failed and is about to be restarted: " + service.Result, nil
+	}
+
+	return "", nil
+}
+
+func explainLimit(subject string, value json.RawMessage) (string, error) {
+	var limit resources.Limit
+	if err := json.Unmarshal(value, &limit); err != nil || limit.Status != resources.StatusAboveLimit {
+		return "", err
+	}
+
+	return fmt.Sprintf("%s is above its limit of %d %s", subject, limit.Limit, limit.Unit), nil
+}
+
+func explainConnectivity(_ string, value json.RawMessage) (string, error) {
+	var status connectivity.Status
+	if err := json.Unmarshal(value, &status); err != nil {
+		return "", err
+	}
+	switch status.Status {
+	case connectivity.StatusUnreachable:
+		return fmt.Sprintf("the router %s does not answer", status.Address), nil
+	case connectivity.StatusFailing:
+		return "names cannot be looked up", nil
+	}
+
+	return "", nil
 }
 
 type networkState struct {

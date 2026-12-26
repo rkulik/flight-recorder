@@ -36,6 +36,17 @@ CREATE TABLE changes (
 	after   TEXT,
 	kind    TEXT NOT NULL
 );
+CREATE TABLE measurements (
+	session     INTEGER NOT NULL REFERENCES sessions (id),
+	time        INTEGER NOT NULL,
+	processor   REAL,
+	memory      REAL NOT NULL,
+	disk        REAL NOT NULL,
+	temperature REAL
+);
+CREATE INDEX measurements_by_time ON measurements (time);
+CREATE INDEX measurements_by_session ON measurements (session);
+CREATE INDEX changes_by_session ON changes (session);
 CREATE INDEX changes_by_time ON changes (time);
 CREATE INDEX changes_by_subject ON changes (area, subject, id);
 `
@@ -230,7 +241,8 @@ func (s *Store) DeleteBefore(ctx context.Context, cutoff time.Time) error {
 				(SELECT max(id) FROM changes WHERE time < @cutoff GROUP BY area, subject))`,
 			`UPDATE changes SET kind = @initial, before = NULL, time = @cutoff,
 				session = max(session, (SELECT min(id) FROM sessions WHERE last_seen >= @cutoff)) WHERE time < @cutoff`,
-			`DELETE FROM sessions WHERE last_seen < @cutoff AND id NOT IN (SELECT session FROM changes)`,
+			`DELETE FROM measurements WHERE time < @cutoff`,
+			`DELETE FROM sessions WHERE last_seen < @cutoff AND id NOT IN (SELECT session FROM changes UNION SELECT session FROM measurements)`,
 			`UPDATE sessions SET started = @cutoff WHERE started < @cutoff AND last_seen >= @cutoff`,
 		}
 		for _, statement := range statements {
@@ -245,8 +257,18 @@ func (s *Store) DeleteBefore(ctx context.Context, cutoff time.Time) error {
 	})
 }
 
-func (s *Store) AddChanges(ctx context.Context, session int64, now time.Time, changes []Change) error {
+// Add stores what was observed at one moment, which is also a sign of life. The measurement may be nil.
+func (s *Store) Add(ctx context.Context, session int64, now time.Time, changes []Change, measurement *source.Measurement) error {
 	return s.write(ctx, func(transaction *sql.Tx) error {
+		if measurement != nil {
+			_, err := transaction.ExecContext(ctx,
+				"INSERT INTO measurements (session, time, processor, memory, disk, temperature) VALUES (?, ?, ?, ?, ?, ?)",
+				session, now.UnixMilli(), measurement.ProcessorPercent, measurement.MemoryPercent,
+				measurement.DiskPercent, measurement.TemperatureCelsius)
+			if err != nil {
+				return err
+			}
+		}
 		for _, change := range changes {
 			_, err := transaction.ExecContext(ctx,
 				"INSERT INTO changes (session, time, area, subject, before, after, kind) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -273,6 +295,23 @@ func (s *Store) ReadStateAt(ctx context.Context, session int64, moment time.Time
 	return s.readChanges(ctx, `SELECT id, session, time, area, subject, before, after, kind FROM changes
 		WHERE id IN (SELECT max(id) FROM changes WHERE session < ? OR (session = ? AND time <= ?) GROUP BY area, subject)
 		ORDER BY area, subject`, session, session, moment.UnixMilli())
+}
+
+// ReadMeasurement returns the last measurement of a session up to a moment, or nil if there is none yet.
+func (s *Store) ReadMeasurement(ctx context.Context, session int64, moment time.Time) (*source.Measurement, time.Time, error) {
+	var measurement source.Measurement
+	var milliseconds int64
+	err := s.database.QueryRowContext(ctx, `SELECT time, processor, memory, disk, temperature FROM measurements
+		WHERE session = ? AND time <= ? ORDER BY time DESC LIMIT 1`, session, moment.UnixMilli()).
+		Scan(&milliseconds, &measurement.ProcessorPercent, &measurement.MemoryPercent, &measurement.DiskPercent, &measurement.TemperatureCelsius)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, time.Time{}, nil
+	}
+	if err != nil {
+		return nil, time.Time{}, fmt.Errorf("read recording: %w", err)
+	}
+
+	return &measurement, time.UnixMilli(milliseconds), nil
 }
 
 // Period selects changes. Only those with an id above After are read, and no more than Limit.
