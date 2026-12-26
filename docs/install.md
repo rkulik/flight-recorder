@@ -28,7 +28,13 @@ ssh-keygen -t ed25519 -N "" -C flight-recorder -f ~/.ssh/flight-recorder
   ssh you@server 'mkdir -p -m 700 ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys'
 ```
 
-This only helps if the agent cannot use your normal key as well. Protect that one with a passphrase, and do not let the agent run `ssh` without asking you.
+Some desktops, such as GNOME, offer every key in `~/.ssh` on every connection. The server would then start Flight Recorder instead of your normal login, and `scp` would fail with `Connection closed`. This prevents it. If you log in with a key of your own, add its path as an `IdentityFile` line, too:
+
+```sh
+printf '\nHost server\n  IdentitiesOnly yes\n' >> ~/.ssh/config
+```
+
+The separate key only helps if the agent cannot use your normal key as well. Protect that one with a passphrase, and do not let the agent run `ssh` without asking you.
 
 ## 3. Connect your agent
 
@@ -101,6 +107,7 @@ On the server, also remove the line that ends in `flight-recorder` from `~/.ssh/
 | What you see | What to do |
 | --- | --- |
 | The agent cannot connect | Run the `ssh` command from step 3 yourself. It should wait silently for input. End it with Ctrl+C. |
+| Your normal `ssh` hangs, or `scp` says `Connection closed` | The new key is used for them. Add the lines for `~/.ssh/config` from step 2. |
 | `nothing has been recorded yet` | The recorder has not run. See `systemctl status flight-recorder` and `journalctl -u flight-recorder`. |
 | `an unknown setting` | There is a typo in `/etc/flight-recorder/config.toml`. The message names it. |
 | The router shows `check unavailable` | Your router has never answered a ping or a connection. This is not a problem. |
