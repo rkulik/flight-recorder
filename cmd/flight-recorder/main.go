@@ -9,9 +9,12 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/rkulik/flight-recorder/internal/clock"
+	"github.com/rkulik/flight-recorder/internal/config"
 	"github.com/rkulik/flight-recorder/internal/mcpserver"
 	"github.com/rkulik/flight-recorder/internal/record"
 	"github.com/rkulik/flight-recorder/internal/source"
@@ -19,7 +22,10 @@ import (
 	"github.com/rkulik/flight-recorder/internal/store"
 )
 
-const databasePath = "/var/lib/flight-recorder/recording.db"
+const (
+	databasePath = "/var/lib/flight-recorder/recording.db"
+	settingsPath = "/etc/flight-recorder/config.toml"
+)
 
 var version = "development"
 
@@ -46,7 +52,11 @@ func run(ctx context.Context, arguments []string) error {
 	case "record":
 		return runRecorder(ctx)
 	case "mcp":
-		server := &mcpserver.Server{DatabasePath: databasePath, Version: version}
+		settings, err := config.Load(settingsPath)
+		if err != nil {
+			return err
+		}
+		server := &mcpserver.Server{DatabasePath: databasePath, Version: version, Settings: settings, Clock: clock.System{}}
 
 		return server.Run(ctx, &mcp.StdioTransport{})
 	case "version":
@@ -59,6 +69,10 @@ func run(ctx context.Context, arguments []string) error {
 }
 
 func runRecorder(ctx context.Context) error {
+	settings, err := config.Load(settingsPath)
+	if err != nil {
+		return err
+	}
 	bootID, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
 	if err != nil {
 		return fmt.Errorf("read boot id: %w", err)
@@ -68,10 +82,15 @@ func runRecorder(ctx context.Context) error {
 		return err
 	}
 	defer func() { _ = recording.Close() }()
+	ticker := time.NewTicker(record.Interval)
+	defer ticker.Stop()
 	recorder := &record.Recorder{
-		Store:   recording,
-		Sources: []source.Source{network.New()},
-		BootID:  strings.TrimSpace(string(bootID)),
+		Store:     recording,
+		Sources:   []source.Source{network.New()},
+		BootID:    strings.TrimSpace(string(bootID)),
+		Clock:     clock.System{},
+		Ticks:     ticker.C,
+		Retention: settings.Retention(),
 	}
 
 	return recorder.Run(ctx)

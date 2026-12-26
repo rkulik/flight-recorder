@@ -11,6 +11,7 @@ type Area string
 
 const (
 	Network Area = "network"
+	System  Area = "system"
 )
 
 // Observation says what one thing on the server looks like. A nil value means that it is gone.

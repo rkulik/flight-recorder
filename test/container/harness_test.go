@@ -118,6 +118,9 @@ type change struct {
 	Subject string         `json:"subject"`
 	Before  map[string]any `json:"before"`
 	After   map[string]any `json:"after"`
+
+	FoundAfterGap bool   `json:"found_after_gap"`
+	Reason        string `json:"reason"`
 }
 
 // waitUntilRecording asks a tool rather than systemd: the unit counts as started before the first comparison is done.
@@ -132,7 +135,7 @@ func (s *server) waitUntilRecording(session *mcp.ClientSession) {
 
 func eventually(t *testing.T, check func() error) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for {
 		err := check()
 		if err == nil {

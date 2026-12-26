@@ -3,6 +3,7 @@ module github.com/rkulik/flight-recorder
 go 1.27.5
 
 require (
+	github.com/BurntSushi/toml v1.6.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/vishvananda/netlink v1.3.1
 	golang.org/x/sys v0.51.0

@@ -1,33 +1,54 @@
-// Package record compares what the sources observe with what is already known and stores the differences.
+// Package record runs the sources and stores what they observe in sessions of uninterrupted recording.
 package record
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
-	"strings"
+	"sync"
 	"time"
 
+	"github.com/rkulik/flight-recorder/internal/clock"
 	"github.com/rkulik/flight-recorder/internal/source"
 	"github.com/rkulik/flight-recorder/internal/store"
 )
 
+const (
+	// Interval is the time between two signs of life.
+	Interval = 30 * time.Second
+	// SilenceLimit is how old the last sign of life may be before the recorder counts as not recording.
+	SilenceLimit = 75 * time.Second
+
+	jumpThreshold  = 5 * time.Second
+	deleteInterval = time.Hour
+	retryDelay     = 5 * time.Second
+	endTimeout     = 5 * time.Second
+)
+
 type Recorder struct {
-	Store   *store.Store
-	Sources []source.Source
-	BootID  string
+	Store     *store.Store
+	Sources   []source.Source
+	BootID    string
+	Clock     clock.Clock
+	Ticks     <-chan time.Time
+	Retention time.Duration
 }
 
-type subjectKey struct {
-	area    source.Area
-	subject string
+// interruption ends a session: from here on, the recorder cannot be sure to have seen everything.
+type interruption struct {
+	end   store.End
+	cause error
+	jump  *clockJump
 }
 
-type session struct {
-	recorder *Recorder
-	id       int64
-	known    map[subjectKey]json.RawMessage
+func (i *interruption) Error() string {
+	return fmt.Sprintf("%s: %v", i.end, i.cause)
+}
+
+type clockJump struct {
+	expected time.Time
+	actual   time.Time
 }
 
 type delivery struct {
@@ -37,51 +58,114 @@ type delivery struct {
 	stored  chan struct{}
 }
 
+// Run records until the context ends. Whatever interrupts the recording ends the session,
+// and the next one begins with a full comparison.
 func (r *Recorder) Run(ctx context.Context) error {
+	previous := &interruption{end: store.Unexpected}
 	for ctx.Err() == nil {
-		if err := r.runSession(ctx); err != nil && ctx.Err() == nil {
-			slog.Error("the recording was interrupted and starts again", "error", err)
-			time.Sleep(time.Second)
+		current, err := r.beginSession(ctx, previous)
+		if err != nil {
+			if previous.end == store.Unexpected {
+				previous.end = store.WriteFailed
+			}
+			slog.Error("the recording cannot be written, trying again", "error", err)
+			sleep(ctx, retryDelay)
+
+			continue
 		}
+		interrupted := r.runSession(ctx, current)
+		if interrupted == nil {
+			return r.endSession(ctx, current)
+		}
+		slog.Warn("the recording was interrupted and starts again", "reason", interrupted)
+		previous = interrupted
 	}
 
 	return nil
 }
 
-func (r *Recorder) runSession(ctx context.Context) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+func (r *Recorder) beginSession(ctx context.Context, previous *interruption) (*session, error) {
 	latest, err := r.Store.ReadLatest(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	id, err := r.Store.BeginSession(ctx, r.BootID, time.Now())
+	now, uptime := r.Clock.Now(), r.Clock.Uptime()
+	id, err := r.Store.BeginSession(ctx, r.BootID, now, previous.end)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	current := &session{recorder: r, id: id, known: map[subjectKey]json.RawMessage{}}
+	begun := &session{
+		store: r.Store, clock: r.Clock, id: id,
+		known: map[subjectKey]json.RawMessage{}, recordedAreas: map[source.Area]bool{},
+		started: now, startedUptime: uptime, lastSeen: uptime, lastDeletion: uptime,
+	}
 	for _, change := range latest {
-		current.known[subjectKey{change.Area, change.Subject}] = change.After
+		begun.recordedAreas[change.Area] = true
+		if change.After != nil {
+			begun.known[subjectKey{change.Area, change.Subject}] = change.After
+		}
+	}
+	if previous.jump != nil {
+		if err := begun.storeJump(ctx, *previous.jump); err != nil {
+			return nil, err
+		}
 	}
 
+	return begun, nil
+}
+
+func (r *Recorder) runSession(ctx context.Context, current *session) *interruption {
+	ctx, cancel := context.WithCancel(ctx)
 	deliveries := make(chan delivery)
 	failures := make(chan error, len(r.Sources))
+	var running sync.WaitGroup
+	defer running.Wait()
+	defer cancel()
 	for _, watched := range r.Sources {
-		go func() { failures <- watched.Run(ctx, createEmitter(ctx, watched.Area(), deliveries)) }()
+		running.Go(func() {
+			if err := watched.Run(ctx, createEmitter(ctx, watched.Area(), deliveries)); err != nil {
+				failures <- fmt.Errorf("%s: %w", watched.Area(), err)
+			}
+		})
 	}
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case err := <-failures:
-			return err
+			return &interruption{end: store.EventsLost, cause: err}
 		case delivered := <-deliveries:
-			if err := current.store(ctx, delivered); err != nil {
-				return err
+			if interrupted := current.checkClock(); interrupted != nil {
+				return interrupted
+			}
+			if err := current.storeUpdate(ctx, delivered); err != nil {
+				return interruptUnlessDone(ctx, err)
 			}
 			close(delivered.stored)
+		case <-r.Ticks:
+			if interrupted := current.checkClock(); interrupted != nil {
+				return interrupted
+			}
+			if err := current.beat(ctx, r.Retention); err != nil {
+				return interruptUnlessDone(ctx, err)
+			}
 		}
 	}
+}
+
+func interruptUnlessDone(ctx context.Context, err error) *interruption {
+	if ctx.Err() == nil {
+		return &interruption{end: store.WriteFailed, cause: err}
+	}
+
+	return nil
+}
+
+func (r *Recorder) endSession(ctx context.Context, current *session) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endTimeout)
+	defer cancel()
+
+	return r.Store.EndSession(ctx, current.id, r.Clock.Now(), store.Stopped)
 }
 
 func createEmitter(ctx context.Context, area source.Area, deliveries chan<- delivery) func(source.Update) {
@@ -102,84 +186,9 @@ func createEmitter(ctx context.Context, area source.Area, deliveries chan<- deli
 	}
 }
 
-func (s *session) store(ctx context.Context, delivered delivery) error {
-	now := time.Now()
-	observed := addMissing(delivered.update, delivered.area, s.known)
-	kind := store.Observed
-	if delivered.isFirst {
-		kind = store.FoundAfterGap
-		if !s.knowsArea(delivered.area) {
-			kind = store.Initial
-		}
+func sleep(ctx context.Context, duration time.Duration) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(duration):
 	}
-	var changes []store.Change
-	updated := map[subjectKey]json.RawMessage{}
-	for _, observation := range observed {
-		key := subjectKey{observation.Area, observation.Subject}
-		before, isUpdated := updated[key]
-		if !isUpdated {
-			before = s.known[key]
-		}
-		if bytes.Equal(before, observation.Value) {
-			continue
-		}
-		updated[key] = observation.Value
-		changes = append(changes, store.Change{
-			Time: now, Area: observation.Area, Subject: observation.Subject,
-			Before: before, After: observation.Value, Kind: kind,
-		})
-	}
-	if len(changes) == 0 {
-		return nil
-	}
-	if err := s.recorder.Store.AddChanges(ctx, s.id, now, changes); err != nil {
-		return err
-	}
-	for key, value := range updated {
-		if value == nil {
-			delete(s.known, key)
-		} else {
-			s.known[key] = value
-		}
-	}
-
-	return nil
-}
-
-func (s *session) knowsArea(area source.Area) bool {
-	for key := range s.known {
-		if key.area == area {
-			return true
-		}
-	}
-
-	return false
-}
-
-func addMissing(update source.Update, area source.Area, known map[subjectKey]json.RawMessage) []source.Observation {
-	if len(update.Complete) == 0 {
-		return update.Observations
-	}
-	present := map[string]bool{}
-	for _, observation := range update.Observations {
-		present[observation.Subject] = true
-	}
-	observations := update.Observations
-	for key := range known {
-		if key.area == area && !present[key.subject] && hasPrefix(key.subject, update.Complete) {
-			observations = append(observations, source.ObserveGone(area, key.subject))
-		}
-	}
-
-	return observations
-}
-
-func hasPrefix(subject string, prefixes []string) bool {
-	for _, prefix := range prefixes {
-		if strings.HasPrefix(subject, prefix) {
-			return true
-		}
-	}
-
-	return false
 }

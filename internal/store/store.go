@@ -40,6 +40,9 @@ CREATE INDEX changes_by_time ON changes (time);
 CREATE INDEX changes_by_subject ON changes (area, subject, id);
 `
 
+// ClockSubject names the changes that describe a jump of the clock.
+const ClockSubject = "clock"
+
 type Kind string
 
 const (
@@ -47,6 +50,27 @@ const (
 	Observed      Kind = "observed"
 	FoundAfterGap Kind = "found_after_gap"
 )
+
+// End says why a session ended. It stays empty if the recorder had no chance to note it.
+type End string
+
+const (
+	Unexpected   End = ""
+	Stopped      End = "stopped"
+	EventsLost   End = "events_lost"
+	WriteFailed  End = "write_failed"
+	ClockJumped  End = "clock_jumped"
+	WasSuspended End = "suspended"
+)
+
+// Session is a period of uninterrupted recording.
+type Session struct {
+	ID       int64
+	BootID   string
+	Started  time.Time
+	LastSeen time.Time
+	End      End
+}
 
 type Change struct {
 	ID      int64
@@ -143,15 +167,77 @@ func ignoreDone(err error) error {
 	return err
 }
 
-func (s *Store) BeginSession(ctx context.Context, bootID string, now time.Time) (int64, error) {
+// BeginSession also notes why the session before it ended, which that session often could not do itself.
+func (s *Store) BeginSession(ctx context.Context, bootID string, now time.Time, previousEnd End) (int64, error) {
 	var id int64
 	err := s.write(ctx, func(transaction *sql.Tx) error {
+		_, err := transaction.ExecContext(ctx,
+			"UPDATE sessions SET ended = ? WHERE id = (SELECT max(id) FROM sessions) AND ended = ''", previousEnd)
+		if err != nil {
+			return err
+		}
+
 		return transaction.QueryRowContext(ctx,
 			"INSERT INTO sessions (boot_id, started, last_seen) VALUES (?, ?, ?) RETURNING id",
 			bootID, now.UnixMilli(), now.UnixMilli()).Scan(&id)
 	})
 
 	return id, err
+}
+
+func (s *Store) EndSession(ctx context.Context, session int64, now time.Time, end End) error {
+	return s.write(ctx, func(transaction *sql.Tx) error {
+		_, err := transaction.ExecContext(ctx, "UPDATE sessions SET last_seen = ?, ended = ? WHERE id = ?", now.UnixMilli(), end, session)
+
+		return err
+	})
+}
+
+func (s *Store) ReadSessions(ctx context.Context) ([]Session, error) {
+	rows, err := s.database.QueryContext(ctx, "SELECT id, boot_id, started, last_seen, ended FROM sessions ORDER BY id")
+	if err != nil {
+		return nil, fmt.Errorf("read recording: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var sessions []Session
+	for rows.Next() {
+		var session Session
+		var started, lastSeen int64
+		if err := rows.Scan(&session.ID, &session.BootID, &started, &lastSeen, &session.End); err != nil {
+			return nil, fmt.Errorf("read recording: %w", err)
+		}
+		session.Started, session.LastSeen = time.UnixMilli(started), time.UnixMilli(lastSeen)
+		sessions = append(sessions, session)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read recording: %w", err)
+	}
+
+	return sessions, nil
+}
+
+// DeleteBefore keeps the last known value of everything that still exists,
+// moved to the cutoff, because a state cannot be worked out without it.
+func (s *Store) DeleteBefore(ctx context.Context, cutoff time.Time) error {
+	return s.write(ctx, func(transaction *sql.Tx) error {
+		statements := []string{
+			`DELETE FROM changes WHERE time < @cutoff AND (after IS NULL OR id NOT IN
+				(SELECT max(id) FROM changes WHERE time < @cutoff GROUP BY area, subject))`,
+			`UPDATE changes SET kind = @initial, before = NULL, time = @cutoff,
+				session = max(session, (SELECT min(id) FROM sessions WHERE last_seen >= @cutoff)) WHERE time < @cutoff`,
+			`DELETE FROM sessions WHERE last_seen < @cutoff AND id NOT IN (SELECT session FROM changes)`,
+			`UPDATE sessions SET started = @cutoff WHERE started < @cutoff AND last_seen >= @cutoff`,
+		}
+		for _, statement := range statements {
+			_, err := transaction.ExecContext(ctx, statement,
+				sql.Named("cutoff", cutoff.UnixMilli()), sql.Named("initial", Initial))
+			if err != nil {
+				return err
+			}
+		}
+
+		return nil
+	})
 }
 
 func (s *Store) AddChanges(ctx context.Context, session int64, now time.Time, changes []Change) error {
@@ -171,15 +257,24 @@ func (s *Store) AddChanges(ctx context.Context, session int64, now time.Time, ch
 	})
 }
 
-// ReadLatest returns the newest change of everything that still exists.
+// ReadLatest returns the newest change of everything, including what is gone.
 func (s *Store) ReadLatest(ctx context.Context) ([]Change, error) {
 	return s.readChanges(ctx, `SELECT id, session, time, area, subject, before, after, kind FROM changes
-		WHERE id IN (SELECT max(id) FROM changes GROUP BY area, subject) AND after IS NOT NULL ORDER BY id`)
+		WHERE id IN (SELECT max(id) FROM changes GROUP BY area, subject) ORDER BY id`)
 }
 
-func (s *Store) ReadPeriod(ctx context.Context, from time.Time, to time.Time) ([]Change, error) {
+// Period selects changes. Only those with an id above After are read, and no more than Limit.
+type Period struct {
+	From  time.Time
+	To    time.Time
+	After int64
+	Limit int
+}
+
+func (s *Store) ReadPeriod(ctx context.Context, period Period) ([]Change, error) {
 	return s.readChanges(ctx, `SELECT id, session, time, area, subject, before, after, kind FROM changes
-		WHERE time >= ? AND time <= ? AND kind != ? ORDER BY id`, from.UnixMilli(), to.UnixMilli(), Initial)
+		WHERE time >= ? AND time <= ? AND kind != ? AND id > ? ORDER BY id LIMIT ?`,
+		period.From.UnixMilli(), period.To.UnixMilli(), Initial, period.After, period.Limit)
 }
 
 func (s *Store) readChanges(ctx context.Context, query string, arguments ...any) ([]Change, error) {
