@@ -16,7 +16,10 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-const image = "flight-recorder-test"
+var (
+	image     = "flight-recorder-test:debian-" + debianVersion()
+	baseImage = "flight-recorder-test-base:debian-" + debianVersion()
+)
 
 func TestMain(m *testing.M) {
 	if err := buildImage(); err != nil {
@@ -31,6 +34,7 @@ func buildImage() error {
 	steps := []*exec.Cmd{
 		exec.Command("go", "build", "-o", "flight-recorder", "../../cmd/flight-recorder"),
 		exec.Command("cp", "../../packaging/flight-recorder.service", "."),
+		exec.Command("docker", "build", "--quiet", "--build-arg", "DEBIAN="+debianVersion(), "--target", "base", "--tag", baseImage, "."),
 		exec.Command("docker", "build", "--quiet", "--build-arg", "DEBIAN="+debianVersion(), "--tag", image, "."),
 	}
 	steps[0].Env = append(os.Environ(), "CGO_ENABLED=0")
@@ -58,11 +62,17 @@ type server struct {
 
 func startServer(t *testing.T) *server {
 	t.Helper()
+
+	return startServerFrom(t, image)
+}
+
+func startServerFrom(t *testing.T, tag string) *server {
+	t.Helper()
 	output, err := exec.Command("docker", "run", "--detach",
 		"--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN",
 		"--security-opt", "apparmor=unconfined", "--security-opt", "seccomp=unconfined",
 		"--cgroupns", "private", "--tmpfs", "/run", "--tmpfs", "/run/lock",
-		image).Output()
+		tag).Output()
 	if err != nil {
 		t.Fatalf("start container: %v", err)
 	}

@@ -1,0 +1,21 @@
+# Settings of Flight Recorder. A line that starts with "#" shows the default.
+# Restart the recorder after a change: sudo systemctl restart flight-recorder
+
+# Services whose logs an agent may read, such as ["ssh", "NetworkManager", "kernel"].
+# Whatever they log may be sent to the provider of your AI agent, so choose carefully.
+# log_services = []
+
+# Records older than this many days are deleted.
+# retention_days = 30
+
+# The longest answer an agent gets, in characters.
+# max_answer_length = 20000
+
+# This name is looked up every 30 seconds to check whether looking up names works.
+# lookup_name = "debian.org"
+
+# A value above its limit is recorded and reported as a problem.
+# [limits]
+# memory_percent = 90
+# disk_percent = 90
+# temperature_celsius = 80

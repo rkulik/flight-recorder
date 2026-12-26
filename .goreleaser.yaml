@@ -1,0 +1,46 @@
+version: 2
+project_name: flight-recorder
+
+builds:
+  - main: ./cmd/flight-recorder
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64, arm]
+    goarm: ["7"]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{ .Version }}"]
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - name_template: "flight-recorder_{{ if eq .Arch \"arm\" }}armhf{{ else }}{{ .Arch }}{{ end }}"
+    files: [LICENSE, README.md, packaging/config.toml, packaging/flight-recorder.service]
+
+nfpms:
+  - file_name_template: "flight-recorder_{{ if eq .Arch \"arm\" }}armhf{{ else }}{{ .Arch }}{{ end }}"
+    formats: [deb]
+    maintainer: René Kulik <rene@kulik.io>
+    description: Records what changes on this server and lets an AI agent read it.
+    homepage: https://github.com/rkulik/flight-recorder
+    license: MIT
+    section: admin
+    dependencies: [dbus, passwd, systemd]
+    contents:
+      - src: packaging/flight-recorder.service
+        dst: /usr/lib/systemd/system/flight-recorder.service
+      - src: packaging/config.toml
+        dst: /etc/flight-recorder/config.toml
+        type: config|noreplace
+      - src: LICENSE
+        dst: /usr/share/doc/flight-recorder/copyright
+    scripts:
+      postinstall: packaging/scripts/postinstall.sh
+      preremove: packaging/scripts/preremove.sh
+      postremove: packaging/scripts/postremove.sh
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  use: git
+  filters:
+    exclude: ["^docs:", "^test:", "^chore:"]
