@@ -36,8 +36,13 @@ func TestPackageInstallsAndLeavesNothingBehind(t *testing.T) {
 		t.Errorf("want the start of the recorder in the logs, got\n%s", answer.quoted())
 	}
 
+	server.run("systemctl disable --now flight-recorder && apt-get install -y --reinstall /root/package.deb")
+	server.run("! systemctl is-active flight-recorder")
+	server.run("systemctl enable flight-recorder && apt-get remove -y flight-recorder && apt-get install -y /root/package.deb")
+	server.run("systemctl is-active flight-recorder")
+
 	server.run("apt-get purge -y flight-recorder")
-	left := server.run("ls -d /etc/flight-recorder /var/lib/flight-recorder /usr/bin/flight-recorder 2>/dev/null; getent passwd flight-recorder; true")
+	left := server.run("ls -d /etc/flight-recorder /var/lib/flight-recorder /usr/bin/flight-recorder /etc/systemd/system/multi-user.target.wants/flight-recorder.service 2>/dev/null; getent passwd flight-recorder; true")
 	if left != "" {
 		t.Errorf("want nothing to be left, got\n%s", left)
 	}

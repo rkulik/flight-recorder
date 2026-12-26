@@ -2,5 +2,5 @@
 set -e
 
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
-  systemctl disable --now flight-recorder.service
+  systemctl stop flight-recorder.service
 fi

@@ -12,7 +12,7 @@ One evening my home server was unreachable, although it was running. The route t
 
 Flight Recorder writes down every change as it happens. An agent can look at it afterwards, and it can do nothing but look.
 
-You can replay that outage with made-up addresses, without installing anything on a server. You need Go, Docker and an agent that supports MCP:
+You can replay that outage with made-up addresses, without installing anything on a server. You need `make`, Docker and an agent that supports MCP:
 
 ```sh
 make replay
@@ -61,7 +61,7 @@ This is part of what the agent gets to see when it asks for the state at 17:50:
 | Resources | processor, memory, disks, temperature, and when a value is above its limit | every 30 seconds |
 | Connectivity | whether the router answers and names can be looked up | every 30 seconds |
 
-If nothing was recorded for a while, the agent is told about that gap, so it does not mistake it for a quiet time. Successful runs of services that take less than 5 seconds are left out, because frequent small jobs would bury everything else.
+If nothing was recorded for a while, the agent is told about that gap, so it does not mistake it for a quiet time. Successful runs of timers and other jobs that take less than 5 seconds are left out, because they would bury everything else.
 
 ## What an agent can do
 

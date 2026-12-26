@@ -62,9 +62,9 @@ What was chosen, what was rejected and why.
 **Why**: One command to install and one to remove on both supported systems.
 **Rejected**: An install script piped into a shell, which is a poor fit for a project about safe access.
 
-## Leave out short successful runs of services
+## Leave out short successful jobs
 
-**Choice**: A service that runs for less than 5 seconds and succeeds is not recorded. Failures always are.
+**Choice**: A job, meaning a service started by a timer or one that does its work while starting, is not recorded if it succeeds in less than 5 seconds. Failures always are.
 **Why**: Timers start small jobs every few minutes. Two entries for each run would bury the changes that matter.
 **Rejected**: Recording every step of every service.
 
@@ -79,3 +79,9 @@ What was chosen, what was rejected and why.
 **Choice**: `search_logs` first hides secrets and then looks for the text.
 **Why**: Otherwise a search for the first letters of a password would tell whether they are right.
 **Rejected**: Searching the original line, although it finds more.
+
+## Keep recording if one area cannot be
+
+**Choice**: If a source cannot start, for example because systemd does not answer, the others go on. The area is reported as a problem until it is recorded again.
+**Why**: The network matters most when other parts of the server are broken.
+**Rejected**: Treating it like lost events, which would end the session for all areas again and again.

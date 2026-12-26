@@ -57,7 +57,15 @@ const (
 	ClockSubject = "clock"
 	// BootSubject names the changes that describe a start of the server.
 	BootSubject = "boot"
+	// RecordingSubject names the changes that say that an area is not being recorded.
+	RecordingSubject = "recording"
 )
+
+// RecordingStatus is the value of RecordingSubject.
+type RecordingStatus struct {
+	Status string `json:"status"`
+	Reason string `json:"reason"`
+}
 
 type Kind string
 
@@ -189,7 +197,8 @@ func ignoreDone(err error) error {
 }
 
 // BeginSession also notes why the session before it ended, which that session often could not do itself.
-func (s *Store) BeginSession(ctx context.Context, bootID string, now time.Time, previousEnd End) (int64, error) {
+// The first changes are stored together with the session, so that neither exists without the other.
+func (s *Store) BeginSession(ctx context.Context, bootID string, now time.Time, previousEnd End, first []Change) (int64, error) {
 	var id int64
 	err := s.write(ctx, func(transaction *sql.Tx) error {
 		_, err := transaction.ExecContext(ctx,
@@ -198,9 +207,14 @@ func (s *Store) BeginSession(ctx context.Context, bootID string, now time.Time, 
 			return err
 		}
 
-		return transaction.QueryRowContext(ctx,
+		err = transaction.QueryRowContext(ctx,
 			"INSERT INTO sessions (boot_id, started, last_seen) VALUES (?, ?, ?) RETURNING id",
 			bootID, now.UnixMilli(), now.UnixMilli()).Scan(&id)
+		if err != nil {
+			return err
+		}
+
+		return insertChanges(ctx, transaction, id, first)
 	})
 
 	return id, err
@@ -242,9 +256,12 @@ func (s *Store) ReadSessions(ctx context.Context) ([]Session, error) {
 func (s *Store) DeleteBefore(ctx context.Context, cutoff time.Time) error {
 	return s.write(ctx, func(transaction *sql.Tx) error {
 		statements := []string{
-			`DELETE FROM changes WHERE time < @cutoff AND (after IS NULL OR id NOT IN
-				(SELECT max(id) FROM changes WHERE time < @cutoff GROUP BY area, subject))`,
-			`UPDATE changes SET kind = @initial, before = NULL, time = @cutoff,
+			// The end of something must stay as long as an earlier record of it does, which a clock that was behind can cause.
+			`DELETE FROM changes WHERE time < @cutoff AND (
+				id NOT IN (SELECT max(id) FROM changes WHERE time < @cutoff GROUP BY area, subject)
+				OR after IS NULL AND NOT EXISTS (SELECT 1 FROM changes earlier WHERE earlier.area = changes.area
+					AND earlier.subject = changes.subject AND earlier.id < changes.id AND earlier.time >= @cutoff))`,
+			`UPDATE changes SET kind = @initial, before = CASE WHEN after IS NULL THEN before END, time = @cutoff,
 				session = max(session, (SELECT min(id) FROM sessions WHERE last_seen >= @cutoff)) WHERE time < @cutoff`,
 			`DELETE FROM measurements WHERE time < @cutoff`,
 			`DELETE FROM sessions WHERE last_seen < @cutoff AND id NOT IN (SELECT session FROM changes UNION SELECT session FROM measurements)`,
@@ -274,19 +291,27 @@ func (s *Store) Add(ctx context.Context, session int64, now time.Time, changes [
 				return err
 			}
 		}
-		for _, change := range changes {
-			_, err := transaction.ExecContext(ctx,
-				"INSERT INTO changes (session, time, area, subject, before, after, kind) VALUES (?, ?, ?, ?, ?, ?, ?)",
-				session, change.Time.UnixMilli(), change.Area, change.Subject,
-				encodeValue(change.Before), encodeValue(change.After), change.Kind)
-			if err != nil {
-				return err
-			}
+		if err := insertChanges(ctx, transaction, session, changes); err != nil {
+			return err
 		}
 		_, err := transaction.ExecContext(ctx, "UPDATE sessions SET last_seen = ? WHERE id = ?", now.UnixMilli(), session)
 
 		return err
 	})
+}
+
+func insertChanges(ctx context.Context, transaction *sql.Tx, session int64, changes []Change) error {
+	for _, change := range changes {
+		_, err := transaction.ExecContext(ctx,
+			"INSERT INTO changes (session, time, area, subject, before, after, kind) VALUES (?, ?, ?, ?, ?, ?, ?)",
+			session, change.Time.UnixMilli(), change.Area, change.Subject,
+			encodeValue(change.Before), encodeValue(change.After), change.Kind)
+		if err != nil {
+			return err
+		}
+	}
+
+	return nil
 }
 
 // ReadLatest returns the newest change of everything, including what is gone.
@@ -307,7 +332,7 @@ func (s *Store) ReadMeasurement(ctx context.Context, session int64, moment time.
 	var measurement source.Measurement
 	var milliseconds int64
 	err := s.database.QueryRowContext(ctx, `SELECT time, processor, memory, disk, temperature FROM measurements
-		WHERE session = ? AND time <= ? ORDER BY time DESC LIMIT 1`, session, moment.UnixMilli()).
+		WHERE session = ? AND time <= ? ORDER BY rowid DESC LIMIT 1`, session, moment.UnixMilli()).
 		Scan(&milliseconds, &measurement.ProcessorPercent, &measurement.MemoryPercent, &measurement.DiskPercent, &measurement.TemperatureCelsius)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, time.Time{}, nil

@@ -52,9 +52,11 @@ func (j *Journal) Find(ctx context.Context, search Search, accept func(Line) boo
 	}
 	text := strings.ToLower(search.Text)
 	matches := matchServices(search.Services)
+	secrets := newHider()
 
 	return j.read(ctx, append(arguments, matches...), func(found entry) bool {
 		line := found.describe()
+		line.Text = secrets.hide(line.Service, line.Text)
 		if line.Time.Before(search.From) || line.Time.After(search.To) || !strings.Contains(strings.ToLower(line.Text), text) {
 			return true
 		}
@@ -101,7 +103,7 @@ func (j *Journal) read(ctx context.Context, arguments []string, accept func(entr
 	defer cancel()
 	fixed := []string{
 		"--output=json", "--all", "--no-pager", "--quiet",
-		"--output-fields=MESSAGE,UNIT,_SYSTEMD_UNIT,_TRANSPORT",
+		"--output-fields=MESSAGE,UNIT,_PID,_SYSTEMD_UNIT,_TRANSPORT",
 	}
 	if j.File != "" {
 		fixed = append(fixed, "--file="+j.File)
@@ -158,6 +160,7 @@ type entry struct {
 	Microseconds string `json:"__REALTIME_TIMESTAMP"`
 	Message      field  `json:"MESSAGE"`
 	Unit         field  `json:"UNIT"`
+	ProcessID    field  `json:"_PID"`
 	SystemdUnit  field  `json:"_SYSTEMD_UNIT"`
 	Transport    field  `json:"_TRANSPORT"`
 }
@@ -168,11 +171,11 @@ func (e entry) describe() Line {
 	switch {
 	case e.Transport == Kernel:
 		service = Kernel
-	case e.Unit != "":
+	case e.Unit != "" && e.ProcessID == "1": // any other program could set this field, too
 		service = string(e.Unit)
 	}
 
-	return Line{Time: time.UnixMicro(microseconds), Service: service, Text: hideSecrets(string(e.Message))}
+	return Line{Time: time.UnixMicro(microseconds), Service: service, Text: string(e.Message)}
 }
 
 // field is a text, a list of bytes if it is not valid text, or a list of either if the entry has it several times.

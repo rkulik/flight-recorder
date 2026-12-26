@@ -10,27 +10,33 @@ import (
 )
 
 type scriptedReadings struct {
-	server  *server
-	ticks   chan time.Time
-	current resources.Reading
+	server *server
+	ticks  chan time.Time
+	next   chan resources.Reading
 }
 
 func newServerWithResources(t *testing.T, first resources.Reading) *scriptedReadings {
 	t.Helper()
 	server := newServer(t)
-	readings := &scriptedReadings{server: server, ticks: make(chan time.Time), current: first}
+	readings := &scriptedReadings{server: server, ticks: make(chan time.Time), next: make(chan resources.Reading)}
+	t.Cleanup(func() { close(readings.next) })
 	server.others = append(server.others, resources.New(server.settings.Limits, readings.ticks,
-		func() (resources.Reading, error) { return readings.current, nil }))
+		func() (resources.Reading, error) { return <-readings.next, nil }))
 	server.startRecorder()
+	readings.hand(first)
 
 	return readings
 }
 
+// hand returns once the reading is stored, because only then the next tick is accepted.
+func (r *scriptedReadings) hand(reading resources.Reading) {
+	r.next <- reading
+	r.ticks <- r.server.clock.Now()
+}
+
 func (r *scriptedReadings) measure(next resources.Reading) {
 	r.server.pass(time.Minute)
-	r.current = next
-	r.ticks <- r.server.clock.Now()
-	r.ticks <- r.server.clock.Now()
+	r.hand(next)
 }
 
 func (r *scriptedReadings) measureTemperature(celsius float64) {
@@ -61,8 +67,9 @@ func TestValueAboveItsLimitIsListedOnceAndSoIsItsReturn(t *testing.T) {
 
 func TestServerWithoutTemperatureSensorHasNoProblem(t *testing.T) {
 	t.Parallel()
-	readings := newServerWithResources(t, resources.Reading{MemoryPercent: 40, Disks: map[string]float64{"/": 95}})
-	readings.measure(readings.current)
+	full := resources.Reading{MemoryPercent: 40, Disks: map[string]float64{"/": 95}}
+	readings := newServerWithResources(t, full)
+	readings.measure(full)
 
 	current := ask[state](readings.server, "get_system_state", nil)
 
@@ -77,15 +84,24 @@ func TestServerWithoutTemperatureSensorHasNoProblem(t *testing.T) {
 func TestConnectivityProblemsBeginAndEnd(t *testing.T) {
 	t.Parallel()
 	server := newServer(t)
-	checks := connectivity.Checks{Router: "192.0.2.1", RouterAnswer: connectivity.Answered, LookupWorks: true}
-	ticks := make(chan time.Time)
-	server.others = append(server.others, connectivity.New(ticks, func(context.Context) (connectivity.Checks, error) { return checks, nil }))
+	ticks, next := make(chan time.Time), make(chan connectivity.Checks)
+	server.others = append(server.others, connectivity.New(ticks, func(ctx context.Context) (connectivity.Checks, error) {
+		select {
+		case checks := <-next:
+			return checks, nil
+		case <-ctx.Done():
+			return connectivity.Checks{}, ctx.Err()
+		}
+	}))
 	server.startRecorder()
+	hand := func(router connectivity.Answer, lookupWorks bool) {
+		next <- connectivity.Checks{Router: "192.0.2.1", RouterAnswer: router, LookupWorks: lookupWorks}
+		ticks <- server.clock.Now()
+	}
+	hand(connectivity.Answered, true)
 	check := func(router connectivity.Answer, lookupWorks bool) {
 		server.pass(time.Minute)
-		checks.RouterAnswer, checks.LookupWorks = router, lookupWorks
-		ticks <- server.clock.Now()
-		ticks <- server.clock.Now()
+		hand(router, lookupWorks)
 	}
 	check(connectivity.Answered, true)
 	check(connectivity.Silent, false)

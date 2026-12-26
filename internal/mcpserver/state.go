@@ -153,8 +153,10 @@ func (s *Server) describeState(latest []store.Change, moment time.Time, now time
 	described.System = fit(budget, listItems(latest, source.System, []string{store.BootSubject}))
 	described.Resources.Limits = fit(budget, listItems(latest, source.Resources, []string{""}))
 	described.Connectivity = fit(budget, listItems(latest, source.Connectivity, []string{""}))
-	described.Network = fit(budget, listItems(latest, source.Network, network.SubjectPrefixes))
+	described.Network = fit(budget, listItems(latest, source.Network, []string{network.RoutePrefix, network.AddressPrefix, network.LinkPrefix}))
 	described.Services = fit(budget, listItems(latest, source.Services, []string{""}))
+	neighbours := fit(budget, listItems(latest, source.Network, []string{network.NeighbourPrefix}))
+	described.Network = append(described.Network, neighbours...)
 	if budget.leftOut > 0 {
 		described.Notice = fmt.Sprintf("The answer would be too long, so %d entries were left out. "+
 			"list_system_changes shows what changed in a period, including entries left out here.", budget.leftOut)
@@ -163,7 +165,7 @@ func (s *Server) describeState(latest []store.Change, moment time.Time, now time
 	return described, nil
 }
 
-// listItems sorts by the given order of subject prefixes, so that the least telling things are left out first.
+// listItems sorts by the given order of subject prefixes.
 func listItems(latest []store.Change, area source.Area, order []string) []stateItem {
 	items := []stateItem{}
 	for _, prefix := range order {

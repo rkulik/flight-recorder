@@ -3,6 +3,8 @@ package connectivity
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/rkulik/flight-recorder/internal/source"
@@ -54,8 +56,15 @@ func (*Source) Area() source.Area {
 	return source.Connectivity
 }
 
-func (s *Source) Run(ctx context.Context, emit func(source.Update)) error {
+func (s *Source) Run(ctx context.Context, known map[string]json.RawMessage, emit func(source.Update)) error {
 	hasAnswered := map[string]bool{}
+	var last Status
+	if value, isKnown := known[RouterSubject]; isKnown {
+		if err := json.Unmarshal(value, &last); err != nil {
+			return fmt.Errorf("decode the last status of the router: %w", err)
+		}
+		hasAnswered[last.Address] = last.Status != StatusUnavailable
+	}
 	for {
 		checks, err := s.check(ctx)
 		if ctx.Err() != nil {

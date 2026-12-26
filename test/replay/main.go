@@ -133,7 +133,7 @@ func (w *writer) begin(ctx context.Context, boot string, moment time.Time) error
 	}
 	w.last = moment
 	var err error
-	w.session, err = w.recording.BeginSession(ctx, boot, moment, store.Unexpected)
+	w.session, err = w.recording.BeginSession(ctx, boot, moment, store.Unexpected, nil)
 
 	return err
 }

@@ -22,8 +22,11 @@ const (
 
 	jumpThreshold  = 5 * time.Second
 	deleteInterval = time.Hour
+	fadeAfter      = 24 * time.Hour
 	retryDelay     = 5 * time.Second
 	endTimeout     = 5 * time.Second
+
+	longestRetryDelay = 5 * time.Minute
 )
 
 type Recorder struct {
@@ -58,6 +61,7 @@ type delivery struct {
 	update  source.Update
 	area    source.Area
 	isFirst bool
+	failure error
 	stored  chan struct{}
 }
 
@@ -100,31 +104,26 @@ func (r *Recorder) beginSession(ctx context.Context, previous *interruption) (*s
 		return nil, err
 	}
 	now, uptime := r.Clock.Read()
-	id, err := r.Store.BeginSession(ctx, r.BootID, now, previous.end)
-	if err != nil {
-		return nil, err
-	}
 	begun := &session{
-		store: r.Store, clock: r.Clock, id: id,
-		known: map[subjectKey]json.RawMessage{}, recordedAreas: map[source.Area]bool{},
+		store: r.Store, clock: r.Clock,
+		known: map[subjectKey]json.RawMessage{}, recordedAreas: map[source.Area]bool{}, seen: map[subjectKey]time.Duration{},
 		started: now, startedUptime: uptime, lastSeen: uptime, lastDeletion: uptime,
 	}
 	for _, change := range latest {
-		begun.recordedAreas[change.Area] = true
+		if change.Subject != store.RecordingSubject {
+			begun.recordedAreas[change.Area] = true
+		}
 		if change.After != nil {
 			begun.known[subjectKey{change.Area, change.Subject}] = change.After
 		}
 	}
-	if err := begun.storeStart(ctx, r.BootID, r.BootTime, sessions); err != nil {
+	first, err := begun.describeBeginning(r.BootID, r.BootTime, sessions, previous.jump)
+	if err != nil {
 		return nil, err
 	}
-	if previous.jump != nil {
-		if err := begun.storeJump(ctx, *previous.jump); err != nil {
-			return nil, err
-		}
-	}
+	begun.id, err = r.Store.BeginSession(ctx, r.BootID, now, previous.end, first)
 
-	return begun, nil
+	return begun, err
 }
 
 func (r *Recorder) runSession(ctx context.Context, current *session) *interruption {
@@ -135,11 +134,8 @@ func (r *Recorder) runSession(ctx context.Context, current *session) *interrupti
 	defer running.Wait()
 	defer cancel()
 	for _, watched := range r.Sources {
-		running.Go(func() {
-			if err := watched.Run(ctx, createEmitter(ctx, watched.Area(), deliveries)); err != nil {
-				failures <- fmt.Errorf("%s: %w", watched.Area(), err)
-			}
-		})
+		known := current.listKnown(watched.Area())
+		running.Go(func() { runSource(ctx, watched, known, deliveries, failures) })
 	}
 	for {
 		select {
@@ -186,21 +182,41 @@ func (r *Recorder) endSession(ctx context.Context, current *session) error {
 	return r.Store.EndSession(ctx, current.id, r.Clock.Now(), end)
 }
 
-func createEmitter(ctx context.Context, area source.Area, deliveries chan<- delivery) func(source.Update) {
-	isFirst := true
-
-	return func(update source.Update) {
-		sent := delivery{update: update, area: area, isFirst: isFirst, stored: make(chan struct{})}
-		isFirst = false
-		select {
-		case deliveries <- sent:
-		case <-ctx.Done():
+// runSource keeps trying to start a source, because one that cannot start must not stop the others.
+// One that fails later has missed something, which ends the session.
+func runSource(
+	ctx context.Context, watched source.Source, known map[string]json.RawMessage, deliveries chan<- delivery, failures chan<- error,
+) {
+	for delay := retryDelay; ; delay = min(2*delay, longestRetryDelay) {
+		hasStarted := false
+		err := watched.Run(ctx, known, func(update source.Update) {
+			send(ctx, deliveries, delivery{update: update, area: watched.Area(), isFirst: !hasStarted})
+			hasStarted = true
+		})
+		if err == nil || ctx.Err() != nil {
 			return
 		}
-		select {
-		case <-sent.stored:
-		case <-ctx.Done():
+		if hasStarted {
+			failures <- fmt.Errorf("%s: %w", watched.Area(), err)
+
+			return
 		}
+		slog.Error("an area cannot be recorded, trying again", "area", watched.Area(), "error", err, "delay", delay)
+		send(ctx, deliveries, delivery{area: watched.Area(), failure: err})
+		sleep(ctx, delay)
+	}
+}
+
+func send(ctx context.Context, deliveries chan<- delivery, sent delivery) {
+	sent.stored = make(chan struct{})
+	select {
+	case deliveries <- sent:
+	case <-ctx.Done():
+		return
+	}
+	select {
+	case <-sent.stored:
+	case <-ctx.Done():
 	}
 }
 

@@ -14,6 +14,8 @@ import (
 	"golang.org/x/net/ipv4"
 	"golang.org/x/net/ipv6"
 	"golang.org/x/sys/unix"
+
+	"github.com/rkulik/flight-recorder/internal/source/network"
 )
 
 const (
@@ -48,7 +50,7 @@ func (c *Checker) Check(ctx context.Context) (Checks, error) {
 
 func findRouter() (netip.Addr, error) {
 	for _, family := range []int{netlink.FAMILY_V4, netlink.FAMILY_V6} {
-		routes, err := netlink.RouteList(nil, family)
+		routes, err := network.ReadList(func() ([]netlink.Route, error) { return netlink.RouteList(nil, family) })
 		if err != nil {
 			return netip.Addr{}, fmt.Errorf("find router: %w", err)
 		}
@@ -117,14 +119,14 @@ func connectTo(ctx context.Context, router netip.Addr) Answer {
 }
 
 func ping(router netip.Addr, sequence int) bool {
-	network, listen := "udp4", "0.0.0.0"
+	protocolName, listen := "udp4", "0.0.0.0"
 	var request, reply icmp.Type = ipv4.ICMPTypeEcho, ipv4.ICMPTypeEchoReply
 	protocol := unix.IPPROTO_ICMP
 	if router.Is6() {
-		network, listen, protocol = "udp6", "::", unix.IPPROTO_ICMPV6
+		protocolName, listen, protocol = "udp6", "::", unix.IPPROTO_ICMPV6
 		request, reply = ipv6.ICMPTypeEchoRequest, ipv6.ICMPTypeEchoReply
 	}
-	connection, err := icmp.ListenPacket(network, listen)
+	connection, err := icmp.ListenPacket(protocolName, listen)
 	if err != nil {
 		return false
 	}

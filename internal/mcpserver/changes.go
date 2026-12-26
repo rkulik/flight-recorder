@@ -2,9 +2,7 @@ package mcpserver
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -21,7 +19,7 @@ const (
 	listChangesDescription = `Lists what changed on this server in a period, in the order in which it happened. ` +
 		`Start here to find out when a fault began and what happened around it. ` +
 		`A change without "before" is something that appeared, one without "after" is something that is gone or a service that was stopped. ` +
-		`Short successful runs of services are not listed. ` +
+		`Short successful runs of jobs are not listed. ` +
 		`An entry of the type "gap" is a time in which nothing was recorded, so it does not mean that nothing happened; ` +
 		`"found_after_gap" marks changes that happened somewhere in the gap before them. ` +
 		`Use get_system_state for what the server looks like at one moment, and search_logs for why something happened.`
@@ -115,10 +113,10 @@ func (s *Server) listChanges(ctx context.Context, input listChangesInput) (*chan
 
 func createChangeRequest(input listChangesInput, now time.Time) (changeRequest, error) {
 	if input.Cursor != "" {
-		return decodeCursor(input.Cursor)
+		return decodeCursor[changeRequest](input.Cursor)
 	}
 	if input.From == "" {
-		return changeRequest{}, errors.New("from is missing: name the start of the period")
+		return changeRequest{}, errFromMissing
 	}
 	from, to, err := parsePeriod(input.From, input.To, now)
 	if err != nil {
@@ -144,34 +142,14 @@ func (s *Server) createPage(entries []entry, request changeRequest, now time.Tim
 		if length > s.Settings.MaxAnswerLength && len(page.Entries) > 0 {
 			request.After = page.Entries[len(page.Entries)-1].position
 			page.Notice = noticeMore
-			page.NextCursor, err = encodeCursor(request)
+			page.NextCursor = encodeCursor(request)
 
-			return page, err
+			return page, nil
 		}
 		page.Entries = append(page.Entries, listed)
 	}
 
 	return page, nil
-}
-
-func encodeCursor(request changeRequest) (string, error) {
-	encoded, err := json.Marshal(request)
-
-	return base64.RawURLEncoding.EncodeToString(encoded), err
-}
-
-func decodeCursor(cursor string) (changeRequest, error) {
-	invalid := errors.New("the cursor is invalid: use next_cursor of the previous answer unchanged, or start again without a cursor")
-	decoded, err := base64.RawURLEncoding.DecodeString(cursor)
-	if err != nil {
-		return changeRequest{}, invalid
-	}
-	var request changeRequest
-	if err := json.Unmarshal(decoded, &request); err != nil {
-		return changeRequest{}, invalid
-	}
-
-	return request, nil
 }
 
 func mergeEntries(changes []store.Change, gaps []entry, after position) []entry {
@@ -213,12 +191,18 @@ func findGaps(sessions []store.Session, now time.Time) []gap {
 	gaps := []gap{{to: first.Started, next: first.ID, reason: "there are no records from before this time"}}
 	for index, session := range sessions[1:] {
 		previous := sessions[index]
-		if !session.Started.Before(previous.LastSeen) {
-			gaps = append(gaps, gap{from: previous.LastSeen, to: session.Started, next: session.ID, reason: explainEnd(previous.End)})
+		found := gap{from: previous.LastSeen, to: session.Started, next: session.ID, reason: explainEnd(previous.End)}
+		if session.Started.Before(previous.LastSeen) {
+			// After a change of the clock alone, nothing is missing.
+			if previous.End == store.ClockJumped {
+				continue
+			}
+			found.reason += ". The clock was behind when the recording started again, so the length of the gap is not known"
 		}
+		gaps = append(gaps, found)
 	}
 	if !isRecording(last, now) {
-		gaps = append(gaps, gap{from: last.LastSeen, to: now, next: afterLast, reason: explainEnd(last.End) + " and is not running"})
+		gaps = append(gaps, gap{from: last.LastSeen, to: now, next: afterLast, reason: explainEnd(last.End) + ", and it is not running"})
 	}
 
 	return gaps
@@ -245,7 +229,7 @@ func explainEnd(end store.End) string {
 	case store.Unexpected:
 	}
 
-	return "the recorder ended unexpectedly, for example by a power loss or a crash,"
+	return "the recorder ended unexpectedly, for example by a power loss or a crash"
 }
 
 func describeGaps(gaps []gap, from time.Time, to time.Time) []entry {
@@ -257,7 +241,11 @@ func describeGaps(gaps []gap, from time.Time, to time.Time) []entry {
 			}
 			found.from = from
 		}
-		if !found.from.Before(to) || found.to.Before(from) {
+		first, last := found.from, found.to
+		if last.Before(first) {
+			first, last = last, first
+		}
+		if !first.Before(to) || last.Before(from) {
 			continue
 		}
 		entries = append(entries, entry{

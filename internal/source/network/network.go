@@ -3,8 +3,10 @@ package network
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
 	"time"
 
 	"github.com/vishvananda/netlink"
@@ -16,6 +18,9 @@ import (
 const (
 	receiveBufferSize = 1 << 20
 	resyncDelay       = 250 * time.Millisecond
+	// The kernel does not tell when it forgets a neighbour, so the ones that are still known are read regularly.
+	refreshInterval = time.Hour
+	readAttempts    = 5
 )
 
 var errEventsLost = errors.New("the kernel dropped network events")
@@ -30,14 +35,15 @@ func (*Source) Area() source.Area {
 	return source.Network
 }
 
-func (*Source) Run(ctx context.Context, emit func(source.Update)) error {
+func (*Source) Run(ctx context.Context, _ map[string]json.RawMessage, emit func(source.Update)) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	events, err := subscribe(ctx.Done())
 	if err != nil {
 		return err
 	}
-	watcher := &watcher{linkNames: map[int]string{}}
+	defer func() { go events.drain() }()
+	watcher := &watcher{linkNames: map[int]string{}, neighbours: map[string]string{}}
 	existing, err := watcher.readAll()
 	if err != nil {
 		return err
@@ -47,6 +53,8 @@ func (*Source) Run(ctx context.Context, emit func(source.Update)) error {
 	// The kernel does not announce the IPv4 routes it drops together with a link or an address,
 	// nor the ones replaced by another route, so those events are followed by a full read.
 	var resync <-chan time.Time
+	refresh := time.NewTicker(refreshInterval)
+	defer refresh.Stop()
 	for {
 		var observations []source.Observation
 		var err error
@@ -54,6 +62,10 @@ func (*Source) Run(ctx context.Context, emit func(source.Update)) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-refresh.C:
+			resync = time.After(0)
+
+			continue
 		case <-resync:
 			resync = nil
 			update, err := watcher.readAll()
@@ -107,6 +119,35 @@ type events struct {
 	addresses  chan netlink.AddrUpdate
 	links      chan netlink.LinkUpdate
 	neighbours chan netlink.NeighUpdate
+}
+
+// drain lets the library's goroutines end: they may be waiting to deliver one last event.
+func (e events) drain() {
+	var draining sync.WaitGroup
+	draining.Go(func() { discard(e.routes) })
+	draining.Go(func() { discard(e.addresses) })
+	draining.Go(func() { discard(e.links) })
+	draining.Go(func() { discard(e.neighbours) })
+	draining.Wait()
+}
+
+func discard[Event any](events <-chan Event) {
+	for range events { //nolint:revive // the events are not needed any more
+	}
+}
+
+// ReadList reads a list again if it changed while the kernel was handing it over.
+func ReadList[Item any](read func() ([]Item, error)) ([]Item, error) {
+	var items []Item
+	var err error
+	for range readAttempts {
+		items, err = read()
+		if !errors.Is(err, netlink.ErrDumpInterrupted) {
+			break
+		}
+	}
+
+	return items, err
 }
 
 func subscribe(done <-chan struct{}) (events, error) {

@@ -92,6 +92,35 @@ func TestAddressLinkAndNeighbourChangesShowBeforeAndAfter(t *testing.T) {
 	})
 }
 
+func TestLinkThatLeavesABridgeIsNotGone(t *testing.T) {
+	t.Parallel()
+	server := startServer(t)
+	session := server.connect()
+	server.run(createLAN + " && ip link add bridge0 type bridge && ip link set lan0 master bridge0 && ip link set bridge0 up")
+	server.waitUntilRecording(session)
+	server.run("sleep 1")
+	from := server.now()
+
+	server.run("ip link set lan0 nomaster && sleep 1")
+
+	if err := findChange(session, from, "link lan0", func(found change) bool { return found.After == nil }); err == nil {
+		t.Error("the link still exists")
+	}
+}
+
+func TestDevicesBehindARemovedLinkAreGone(t *testing.T) {
+	t.Parallel()
+	server := startServer(t)
+	session := server.connect()
+	server.waitUntilRecording(session)
+	from := server.now()
+	server.run(createLAN + " && ip neigh add 192.0.2.1 lladdr 02:00:00:00:00:01 dev lan0 && sleep 1 && ip link del lan0")
+
+	eventually(t, func() error {
+		return findChange(session, from, "neighbour 192.0.2.1 dev lan0", func(found change) bool { return found.After == nil })
+	})
+}
+
 func findChange(session *mcp.ClientSession, from string, subject string, matches func(change) bool) error {
 	list, err := call[changeList](session, "list_system_changes", map[string]any{"from": from})
 	if err != nil {

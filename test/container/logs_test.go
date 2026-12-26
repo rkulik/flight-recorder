@@ -13,6 +13,8 @@ import (
 type logAnswer struct {
 	Notice string    `json:"notice"`
 	Lines  []logLine `json:"lines"`
+
+	NextCursor string `json:"next_cursor"`
 }
 
 type logLine struct {
@@ -116,6 +118,20 @@ func TestSecretsInLogsAreHidden(t *testing.T) {
 		"using "+"ghp_"+secret+secret,
 		"using "+"AKIA"+"ABCDEFGHIJKLMNOP",
 		"cookie eyJ"+secret+".eyJ"+secret+"."+secret,
+		`{"password"=>"`+secret+`"}`,
+		"password := "+secret,
+		"DB_PASS="+secret,
+		"password=ab;"+secret,
+		`password="`+secret+` without an end`,
+		"postgres://app:p/w@"+secret+"@db.example/shop",
+		"Authorization: Token "+secret,
+		"-----BEGIN PRIVATE KEY-----",
+		strings.Repeat(secret, 3)+"AbC/",
+		secret,
+		"-----END PRIVATE KEY-----",
+		"after the key",
+		strings.Repeat(secret, 3)+"AbC/",
+		secret,
 		"Failed password for root from 192.0.2.7 port 22",
 	)
 	session := server.connect()
@@ -126,7 +142,7 @@ func TestSecretsInLogsAreHidden(t *testing.T) {
 	if strings.Contains(quoted, secret) || strings.Contains(quoted, "ABCDEFGHIJKLMNOP") {
 		t.Errorf("want every secret to be hidden, got\n%s", quoted)
 	}
-	for _, kept := range []string{"login with password=[hidden] as admin", "Failed password for root from 192.0.2.7 port 22", "@db.example/shop"} {
+	for _, kept := range []string{"login with password=[hidden] as admin", "Failed password for root from 192.0.2.7 port 22", "@db.example/shop", "after the key"} {
 		if !strings.Contains(quoted, kept) {
 			t.Errorf("want %q to be kept, got\n%s", kept, quoted)
 		}
@@ -171,20 +187,42 @@ func TestLongLogAnswersAreCutAndSayHowToContinue(t *testing.T) {
 	session := server.connect()
 
 	seen := map[string]bool{}
-	for start := from; ; {
-		answer := search(t, session, map[string]any{"from": start, "text": "of many"})
+	for arguments := map[string]any{"from": from, "text": "of many"}; ; {
+		answer := search(t, session, arguments)
 		for _, line := range answer.Lines {
 			// systemd's own line about the start quotes the command and with it the text, too.
 			if strings.HasPrefix(line.Quoted, "line ") {
+				if seen[line.Quoted] {
+					t.Fatalf("%q was returned twice", line.Quoted)
+				}
 				seen[line.Quoted] = true
 			}
 		}
-		if !strings.Contains(answer.Notice, "more lines") {
+		if answer.NextCursor == "" {
 			break
 		}
-		start = answer.Lines[len(answer.Lines)-1].Time.Format(time.RFC3339Nano)
+		arguments = map[string]any{"cursor": answer.NextCursor}
 	}
 	if len(seen) != 2000 {
 		t.Errorf("want every line in the end, got %d", len(seen))
+	}
+}
+
+func TestLogLinesCannotPretendToComeFromAnotherService(t *testing.T) {
+	t.Parallel()
+	server := startServer(t)
+	server.waitUntilRecording(server.connect())
+	server.allowLogs(`"web"`)
+	from := server.now()
+	server.run(`cat > /tmp/pretend.pl <<'END'
+use Socket;
+socket(my $journal, AF_UNIX, SOCK_DGRAM, 0) or die;
+send($journal, "MESSAGE=invented\nUNIT=ssh.service\n", 0, sockaddr_un("/run/systemd/journal/socket")) or die;
+sleep 1;
+END
+systemd-run --quiet --wait --unit web perl /tmp/pretend.pl && journalctl --sync`)
+
+	if quoted := search(t, server.connect(), map[string]any{"from": from, "text": "invented"}).quoted(); quoted != "web.service: invented" {
+		t.Errorf("want the real service, got %q", quoted)
 	}
 }

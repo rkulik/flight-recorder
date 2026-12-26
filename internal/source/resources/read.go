@@ -96,49 +96,72 @@ func readMemory() (float64, error) {
 	return round(100 * (1 - values["MemAvailable"]/values["MemTotal"])), nil
 }
 
+type disk struct {
+	mount string
+	used  float64
+	free  float64
+}
+
 // readDisks covers the root and every other local file system that can fill up.
 func readDisks() (map[string]float64, error) {
 	content, err := os.ReadFile("/proc/self/mounts")
 	if err != nil {
 		return nil, fmt.Errorf("read disks: %w", err)
 	}
-	disks := map[string]float64{}
-	seen := map[string]bool{}
-	alwaysFull := []string{"squashfs", "iso9660", "erofs", "udf"}
-	if percent, isMeasured := readDisk("/"); isMeasured {
-		disks["/"] = percent
-	}
+	disks := map[string]disk{}
 	for line := range strings.Lines(string(content)) {
 		fields := strings.Fields(line)
 		if len(fields) < 3 {
 			continue
 		}
-		device, mount, kind := fields[0], decodeMount(fields[1]), fields[2]
-		isLocal := strings.HasPrefix(device, "/dev/") && device != "/dev/fuse"
-		if mount == "/" {
-			seen[device] = true
+		name, mount, kind := fields[0], decodeMount(fields[1]), fields[2]
+		if kind == "zfs" {
+			// All file systems of a pool share its space.
+			name, _, _ = strings.Cut(name, "/")
 		}
-		if !isLocal || seen[device] || slices.Contains(alwaysFull, kind) || !isDirectory(mount) {
+		known, isKnown := disks[name]
+		if !canFillUp(name, mount, kind) || isKnown && kind != "zfs" && mount != "/" {
 			continue
 		}
-		seen[device] = true
-		if percent, isMeasured := readDisk(mount); isMeasured {
-			disks[mount] = percent
+		measured, isMeasured := readDisk(mount)
+		if !isMeasured {
+			continue
 		}
+		if isKnown && kind == "zfs" {
+			measured.used += known.used
+			if mount != "/" {
+				measured.mount = known.mount
+			}
+		}
+		disks[name] = measured
+	}
+	percents := map[string]float64{}
+	for _, measured := range disks {
+		percents[measured.mount] = round(100 * measured.used / (measured.used + measured.free))
 	}
 
-	return disks, nil
+	return percents, nil
+}
+
+func canFillUp(name string, mount string, kind string) bool {
+	if mount == "/" || kind == "zfs" {
+		return true
+	}
+	alwaysFull := []string{"squashfs", "iso9660", "erofs", "udf"}
+	isLocal := strings.HasPrefix(name, "/dev/") && name != "/dev/fuse"
+
+	return isLocal && !slices.Contains(alwaysFull, kind) && isDirectory(mount)
 }
 
 // readDisk counts like df: the blocks reserved for root count as used up.
-func readDisk(mount string) (float64, bool) {
+func readDisk(mount string) (disk, bool) {
 	var stats unix.Statfs_t
 	if err := unix.Statfs(mount, &stats); err != nil || stats.Blocks == 0 {
-		return 0, false
+		return disk{}, false
 	}
-	used := float64(stats.Blocks - stats.Bfree)
+	size := float64(stats.Bsize)
 
-	return round(100 * used / (used + float64(stats.Bavail))), true
+	return disk{mount: mount, used: float64(stats.Blocks-stats.Bfree) * size, free: float64(stats.Bavail) * size}, true
 }
 
 // readTemperature returns the hottest sensor, or nil if there is none.

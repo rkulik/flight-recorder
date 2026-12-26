@@ -33,6 +33,9 @@ func findItemProblems(latest []store.Change) ([]problem, error) {
 	var problems []problem
 	for _, change := range latest {
 		explainArea, isExplained := explain[change.Area]
+		if change.Subject == store.RecordingSubject {
+			explainArea, isExplained = explainRecording(change.Area), true
+		}
 		if !isExplained || change.After == nil {
 			continue
 		}
@@ -50,10 +53,23 @@ func findItemProblems(latest []store.Change) ([]problem, error) {
 	return problems, nil
 }
 
+func explainRecording(area source.Area) func(string, json.RawMessage) (string, error) {
+	return func(_ string, value json.RawMessage) (string, error) {
+		var status store.RecordingStatus
+		err := json.Unmarshal(value, &status)
+
+		return fmt.Sprintf("%s is not being recorded: %s", area, status.Reason), err
+	}
+}
+
 func explainService(_ string, value json.RawMessage) (string, error) {
 	var service services.Service
 	if err := json.Unmarshal(value, &service); err != nil {
 		return "", err
+	}
+	// Some services end successfully on purpose and are started again after a while.
+	if service.Result == services.ResultSuccess {
+		return "", nil
 	}
 	switch service.State {
 	case services.StateFailed:
@@ -110,7 +126,7 @@ type localAddress struct {
 func decodeNetwork(latest []store.Change) (networkState, error) {
 	var state networkState
 	for _, change := range latest {
-		if change.Area != source.Network {
+		if change.Area != source.Network || change.Subject == store.RecordingSubject {
 			continue
 		}
 		state.isRecorded = true
@@ -172,7 +188,7 @@ func (n *networkState) findProblems() []problem {
 		problems = append(problems, problem{
 			Problem: "there is no default route, so nothing outside the server's own networks can be reached",
 			Area:    string(source.Network),
-			Since:   n.findLoss(func(route network.Route) bool { return isDefaultRoute(route) }),
+			Since:   n.findLoss(isDefaultRoute),
 		})
 	}
 	for _, address := range n.addresses {
@@ -196,16 +212,26 @@ func (n *networkState) findProblems() []problem {
 }
 
 // hasDefaultRoute asks for IPv4 unless the server only uses IPv6.
+// A server that has just lost its last IPv4 address still counts as using IPv4.
 func (n *networkState) hasDefaultRoute() bool {
-	usesOnlyIPv6 := len(n.addresses) > 0 && !slices.ContainsFunc(n.addresses, func(address localAddress) bool { return address.prefix.Addr().Is4() })
+	isIPv4 := func(route network.Route) bool {
+		return isDefaultRoute(route) && route.Destination == network.DefaultIPv4
+	}
+	usesIPv4 := slices.ContainsFunc(n.addresses, func(address localAddress) bool { return address.prefix.Addr().Is4() }) ||
+		slices.ContainsFunc(n.goneRoutes, func(gone goneRoute) bool { return isIPv4(gone.Route) })
+	usesIPv6 := slices.ContainsFunc(n.addresses, func(address localAddress) bool {
+		return address.prefix.Addr().Is6() && !address.prefix.Addr().IsLinkLocalUnicast()
+	})
 
 	return slices.ContainsFunc(n.routes, func(route network.Route) bool {
-		return route.Type == "" && (route.Destination == network.DefaultIPv4 || usesOnlyIPv6 && route.Destination == network.DefaultIPv6)
+		return isIPv4(route) || !usesIPv4 && usesIPv6 && isDefaultRoute(route)
 	})
 }
 
+// isDefaultRoute only accepts the main table: the others are used for some connections only.
 func isDefaultRoute(route network.Route) bool {
-	return route.Destination == network.DefaultIPv4 || route.Destination == network.DefaultIPv6
+	return route.Table == 0 && route.Type == "" &&
+		(route.Destination == network.DefaultIPv4 || route.Destination == network.DefaultIPv6)
 }
 
 func (n *networkState) findLoss(matches func(network.Route) bool) string {

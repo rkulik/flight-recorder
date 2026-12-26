@@ -65,6 +65,7 @@ type scriptedSource struct {
 	area     source.Area
 	mutex    sync.Mutex
 	existing map[string]string
+	fading   []string
 	changes  chan scriptedChange
 	failures chan error
 	started  chan struct{}
@@ -86,9 +87,9 @@ func (s *scriptedSource) Area() source.Area {
 	return s.area
 }
 
-func (s *scriptedSource) Run(ctx context.Context, emit func(source.Update)) error {
+func (s *scriptedSource) Run(ctx context.Context, _ map[string]json.RawMessage, emit func(source.Update)) error {
 	s.mutex.Lock()
-	update := source.Update{Complete: []string{""}}
+	update := source.Update{Complete: []string{""}, Fading: s.fading}
 	for subject, value := range s.existing {
 		update.Observations = append(update.Observations, source.Observation{Area: s.area, Subject: subject, Value: json.RawMessage(value)})
 	}
@@ -128,7 +129,11 @@ func (s *scriptedSource) change(subject string, value string) {
 	if value != "" {
 		observation.Value = json.RawMessage(value)
 	}
-	sent := scriptedChange{update: source.Update{Observations: []source.Observation{observation}}, stored: make(chan struct{})}
+	s.send(source.Update{Observations: []source.Observation{observation}})
+}
+
+func (s *scriptedSource) send(update source.Update) {
+	sent := scriptedChange{update: update, stored: make(chan struct{})}
 	s.changes <- sent
 	<-sent.stored
 }
@@ -243,10 +248,10 @@ func (s *server) pass(duration time.Duration) {
 	}
 }
 
-// tick sends two ticks, because the second one is only accepted once the first is done.
+// tick returns once the recorder is done with it, because only then it stores the empty update.
 func (s *server) tick() {
 	s.ticks <- s.clock.Now()
-	s.ticks <- s.clock.Now()
+	s.network.send(source.Update{})
 }
 
 type answer struct {

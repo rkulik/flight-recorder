@@ -3,6 +3,8 @@ package resources
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -48,8 +50,15 @@ func (*Source) Area() source.Area {
 	return source.Resources
 }
 
-func (s *Source) Run(ctx context.Context, emit func(source.Update)) error {
+func (s *Source) Run(ctx context.Context, known map[string]json.RawMessage, emit func(source.Update)) error {
 	isAbove := map[string]bool{}
+	for subject, value := range known {
+		var last Limit
+		if err := json.Unmarshal(value, &last); err != nil {
+			return fmt.Errorf("decode the last status of %s: %w", subject, err)
+		}
+		isAbove[subject] = last.Status == StatusAboveLimit
+	}
 	for {
 		reading, err := s.read()
 		if err != nil {

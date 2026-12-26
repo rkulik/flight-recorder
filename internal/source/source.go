@@ -32,6 +32,9 @@ type Update struct {
 	// Complete lists subject prefixes that were read in full:
 	// known subjects with such a prefix that are not observed here are gone.
 	Complete []string
+	// Fading lists subject prefixes that cannot be read in full:
+	// known subjects with such a prefix are gone once they have not been observed for a day.
+	Fading []string
 	// Measurement is optional.
 	Measurement *Measurement
 }
@@ -44,12 +47,12 @@ type Measurement struct {
 	TemperatureCelsius *float64 `json:"temperature_celsius,omitempty"`
 }
 
-// Source watches one area. Run first emits what exists and then what changes.
+// Source watches one area. Run gets the last known values of its area, and first emits what exists and then what changes.
 // It only returns when the context ends or when it can no longer be sure to see everything.
 // Emit returns once the update is stored.
 type Source interface {
 	Area() Area
-	Run(ctx context.Context, emit func(Update)) error
+	Run(ctx context.Context, known map[string]json.RawMessage, emit func(Update)) error
 }
 
 func Observe[Value any](area Area, subject string, value Value) (Observation, error) {

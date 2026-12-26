@@ -18,6 +18,4 @@ test-container:
 
 # Builds an image that answers like a server on the evening of the outage.
 replay:
-	CGO_ENABLED=0 go build -trimpath -o dist/image/flight-recorder ./cmd/flight-recorder
-	go run ./test/replay dist/image/replay
-	docker build --quiet --file test/replay/Dockerfile --tag flight-recorder-replay dist/image
+	docker build --quiet --file test/replay/Dockerfile --tag flight-recorder-replay .

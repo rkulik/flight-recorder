@@ -91,3 +91,27 @@ func TestCleanShutdownIsRecognised(t *testing.T) {
 
 	eventually(t, func() error { return findGap(server.connect(), from, "server was shut down") })
 }
+
+func TestShortTimerJobIsNotListedAndLongJobSurvivesARestartOfTheRecorder(t *testing.T) {
+	t.Parallel()
+	server := startServer(t)
+	session := server.connect()
+	server.waitUntilRecording(session)
+	server.run("systemd-run --unit slow --property Type=oneshot --no-block sleep 120")
+	from := server.now()
+	server.run("systemd-run --quiet --unit tiny --on-active=0 --timer-property AccuracySec=1us --property Type=exec sleep 1")
+	eventually(t, func() error {
+		return findChange(session, from, "slow.service", func(found change) bool { return found.After["state"] == "starting" })
+	})
+	if err := findChange(session, from, "tiny.service", func(change) bool { return true }); err == nil {
+		t.Error("a short successful job of a timer must not be listed")
+	}
+
+	restarted := server.now()
+	server.run("systemctl restart flight-recorder")
+	eventually(t, func() error { return findGap(session, restarted, "stopped") })
+	server.run("sleep 7")
+	if err := findChange(session, restarted, "slow.service", func(change) bool { return true }); err == nil {
+		t.Error("the job is still running, so nothing about it has changed")
+	}
+}

@@ -3,8 +3,10 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,16 +21,25 @@ const (
 	eventQueue = 4096
 
 	// Jobs that run every few minutes for a moment would bury everything else,
-	// so a start is only recorded if it fails or takes longer than this.
-	slowStart = 5 * time.Second
+	// so they are only recorded if they fail or take longer than this.
+	shortRun = 5 * time.Second
 
 	checkInterval = time.Second
+
+	// The library may deliver events in the wrong order if there are many at once,
+	// so everything is read again after a burst, and now and then to be sure.
+	burst           = 50
+	calmAfterBurst  = 2 * time.Second
+	refreshInterval = 5 * time.Minute
 )
 
 const (
 	StateFailed     = "failed"
 	StateRestarting = "restarting"
 	StateStarting   = "starting"
+	StateRunning    = "running"
+
+	ResultSuccess = "success"
 )
 
 // Service describes a service that is not stopped: a stopped one is gone.
@@ -48,7 +59,7 @@ func (*Source) Area() source.Area {
 	return source.Services
 }
 
-func (*Source) Run(ctx context.Context, emit func(source.Update)) error {
+func (*Source) Run(ctx context.Context, _ map[string]json.RawMessage, emit func(source.Update)) error {
 	connection, err := dbus.NewSystemConnectionContext(ctx)
 	if err != nil {
 		return fmt.Errorf("connect to systemd: %w", err)
@@ -60,7 +71,7 @@ func (*Source) Run(ctx context.Context, emit func(source.Update)) error {
 	if err := connection.Subscribe(); err != nil {
 		return fmt.Errorf("subscribe to service events: %w", err)
 	}
-	watcher := &watcher{connection: connection, starting: map[string]time.Time{}}
+	watcher := &watcher{connection: connection, pending: map[string]job{}}
 	existing, err := watcher.readAll(ctx)
 	if err != nil {
 		return ignoreEnd(ctx, err)
@@ -69,6 +80,7 @@ func (*Source) Run(ctx context.Context, emit func(source.Update)) error {
 
 	check := time.NewTicker(checkInterval)
 	defer check.Stop()
+	recent, lastEvent, lastRead := 0, time.Now(), time.Now()
 	for {
 		var observations []source.Observation
 		var err error
@@ -78,13 +90,29 @@ func (*Source) Run(ctx context.Context, emit func(source.Update)) error {
 		case err := <-failures:
 			return fmt.Errorf("receive service events: %w", err)
 		case update := <-updates:
+			recent++
+			lastEvent = time.Now()
 			observations, err = watcher.convert(ctx, update)
 		case now := <-check.C:
 			// The library does not report a lost connection, it just stops sending events.
 			if !connection.Connected() {
 				return errors.New("the connection to systemd was lost")
 			}
-			observations, err = watcher.observeSlowStarts(now)
+			isCalm := now.Sub(lastEvent) >= calmAfterBurst
+			if isCalm && recent >= burst || now.Sub(lastRead) >= refreshInterval {
+				all, err := watcher.readAll(ctx)
+				if err != nil {
+					return ignoreEnd(ctx, err)
+				}
+				emit(all)
+				recent, lastRead = 0, now
+
+				continue
+			}
+			if isCalm {
+				recent = 0
+			}
+			observations, err = watcher.observeLongJobs(now)
 		}
 		if err != nil {
 			return ignoreEnd(ctx, err)
@@ -109,7 +137,13 @@ func IsShuttingDown(ctx context.Context) bool {
 
 type watcher struct {
 	connection *dbus.Conn
-	starting   map[string]time.Time
+	pending    map[string]job
+}
+
+// job is a start that may turn out to be a short run.
+type job struct {
+	since   time.Time
+	service Service
 }
 
 func (w *watcher) readAll(ctx context.Context) (source.Update, error) {
@@ -117,6 +151,7 @@ func (w *watcher) readAll(ctx context.Context) (source.Update, error) {
 	if err != nil {
 		return source.Update{}, fmt.Errorf("read services: %w", err)
 	}
+	w.pending = map[string]job{}
 	update := source.Update{Complete: []string{""}}
 	for _, unit := range units {
 		if !strings.HasSuffix(unit.Name, unitSuffix) {
@@ -143,50 +178,80 @@ func (w *watcher) convert(ctx context.Context, update *dbus.PropertiesUpdate) ([
 		return nil, nil
 	}
 	if started, isStarted := update.Changed["ActiveEnterTimestamp"].Value().(uint64); isStarted && active == "active" {
-		delete(w.starting, update.UnitName)
-
-		return observe(update.UnitName, Service{State: sub, Started: formatTimestamp(started)})
+		return w.observeActive(ctx, update.UnitName, sub, started)
 	}
 
 	return w.observe(ctx, update.UnitName, active, sub)
 }
 
 func (w *watcher) observe(ctx context.Context, name string, active string, sub string) ([]source.Observation, error) {
-	if active != "activating" || sub == "auto-restart" {
-		delete(w.starting, name)
-	}
 	switch active {
-	case "active":
-		property, err := w.connection.GetUnitPropertyContext(ctx, name, "ActiveEnterTimestamp")
-		if err != nil {
-			return nil, fmt.Errorf("read %s: %w", name, err)
+	case "active", "reloading", "refreshing":
+		if active != "active" {
+			sub = StateRunning
 		}
-		started, _ := property.Value.Value().(uint64)
+		started, err := w.readTimestamp(ctx, name, "ActiveEnterTimestamp")
+		if err != nil || started == 0 {
+			return nil, err
+		}
 
-		return observe(name, Service{State: sub, Started: formatTimestamp(started)})
+		return w.observeActive(ctx, name, sub, started)
 	case "failed":
+		delete(w.pending, name)
+
 		return observe(name, Service{State: StateFailed, Result: w.readResult(ctx, name)})
 	case "activating":
 		if sub == "auto-restart" {
+			delete(w.pending, name)
+
 			return observe(name, Service{State: StateRestarting, Result: w.readResult(ctx, name)})
 		}
-		if _, isKnown := w.starting[name]; !isKnown {
-			w.starting[name] = time.Now()
+		begun, err := w.readTimestamp(ctx, name, "InactiveExitTimestamp")
+		if err != nil || begun == 0 {
+			return nil, err
 		}
+
+		return w.observeUnlessShort(name, time.UnixMicro(int64(begun)), Service{State: StateStarting}) //nolint:gosec // a time in this century fits
 	case "inactive":
+		delete(w.pending, name)
+
 		return []source.Observation{source.ObserveGone(source.Services, name)}, nil
 	}
 
 	return nil, nil
 }
 
-func (w *watcher) observeSlowStarts(now time.Time) ([]source.Observation, error) {
+func (w *watcher) observeActive(ctx context.Context, name string, sub string, started uint64) ([]source.Observation, error) {
+	service := Service{State: sub, Started: formatTimestamp(started)}
+	since := time.UnixMicro(int64(started)) //nolint:gosec // a time in this century fits
+	if time.Since(since) >= shortRun || !w.isStartedByTimer(ctx, name) {
+		delete(w.pending, name)
+
+		return observe(name, service)
+	}
+
+	return w.observeUnlessShort(name, since, service)
+}
+
+func (w *watcher) observeUnlessShort(name string, since time.Time, service Service) ([]source.Observation, error) {
+	if time.Since(since) >= shortRun {
+		delete(w.pending, name)
+
+		return observe(name, service)
+	}
+	w.pending[name] = job{since: since, service: service}
+
+	return nil, nil
+}
+
+func (w *watcher) observeLongJobs(now time.Time) ([]source.Observation, error) {
 	var observations []source.Observation
-	for name, since := range w.starting {
-		if now.Sub(since) < slowStart {
+	for name, waiting := range w.pending {
+		if now.Sub(waiting.since) < shortRun {
 			continue
 		}
-		observed, err := observe(name, Service{State: StateStarting})
+		delete(w.pending, name)
+		observed, err := observe(name, waiting.service)
 		if err != nil {
 			return nil, err
 		}
@@ -194,6 +259,27 @@ func (w *watcher) observeSlowStarts(now time.Time) ([]source.Observation, error)
 	}
 
 	return observations, nil
+}
+
+func (w *watcher) isStartedByTimer(ctx context.Context, name string) bool {
+	property, err := w.connection.GetUnitPropertyContext(ctx, name, "TriggeredBy")
+	if err != nil {
+		return false
+	}
+	units, _ := property.Value.Value().([]string)
+
+	return slices.ContainsFunc(units, func(unit string) bool { return strings.HasSuffix(unit, ".timer") })
+}
+
+// readTimestamp returns 0 if the service has ended and been unloaded in the meantime, which the next event tells.
+func (w *watcher) readTimestamp(ctx context.Context, name string, property string) (uint64, error) {
+	read, err := w.connection.GetUnitPropertyContext(ctx, name, property)
+	if err != nil {
+		return 0, fmt.Errorf("read %s: %w", name, err)
+	}
+	timestamp, _ := read.Value.Value().(uint64)
+
+	return timestamp, nil
 }
 
 // readResult returns nothing if the service has moved on in the meantime, which the next event tells.

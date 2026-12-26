@@ -22,9 +22,6 @@ const (
 	DefaultIPv6 = "default (IPv6)"
 )
 
-// SubjectPrefixes starts with what matters most for reaching the server.
-var SubjectPrefixes = []string{RoutePrefix, AddressPrefix, LinkPrefix, NeighbourPrefix}
-
 type Route struct {
 	Destination string   `json:"destination"`
 	Gateway     string   `json:"gateway,omitempty"`
@@ -58,35 +55,41 @@ type Neighbour struct {
 
 type watcher struct {
 	linkNames map[int]string
+	// neighbours holds the device of every neighbour seen so far, by subject.
+	neighbours map[string]string
 }
 
 func (w *watcher) readAll() (source.Update, error) {
-	links, err := netlink.LinkList()
+	links, err := ReadList(netlink.LinkList)
 	if err != nil {
 		return source.Update{}, fmt.Errorf("read links: %w", err)
 	}
-	addresses, err := netlink.AddrList(nil, netlink.FAMILY_ALL)
+	addresses, err := ReadList(func() ([]netlink.Addr, error) { return netlink.AddrList(nil, netlink.FAMILY_ALL) })
 	if err != nil {
 		return source.Update{}, fmt.Errorf("read addresses: %w", err)
 	}
 	everyTable := &netlink.Route{Table: unix.RT_TABLE_UNSPEC}
-	routes, err := netlink.RouteListFiltered(netlink.FAMILY_ALL, everyTable, netlink.RT_FILTER_TABLE)
+	routes, err := ReadList(func() ([]netlink.Route, error) {
+		return netlink.RouteListFiltered(netlink.FAMILY_ALL, everyTable, netlink.RT_FILTER_TABLE)
+	})
 	if err != nil {
 		return source.Update{}, fmt.Errorf("read routes: %w", err)
 	}
-	neighbours, err := netlink.NeighList(0, netlink.FAMILY_ALL)
+	neighbours, err := ReadList(func() ([]netlink.Neigh, error) { return netlink.NeighList(0, netlink.FAMILY_ALL) })
 	if err != nil {
 		return source.Update{}, fmt.Errorf("read neighbours: %w", err)
 	}
 
 	// Neighbours are not complete: the kernel forgets idle ones, which says nothing about them.
-	update := source.Update{Complete: []string{RoutePrefix, AddressPrefix, LinkPrefix}}
+	update := source.Update{Complete: []string{RoutePrefix, AddressPrefix, LinkPrefix}, Fading: []string{NeighbourPrefix}}
 	collect := func(observations []source.Observation, err error) error {
 		update.Observations = append(update.Observations, observations...)
 
 		return err
 	}
+	present := map[string]bool{}
 	for _, link := range links {
+		present[link.Attrs().Name] = true
 		w.linkNames[link.Attrs().Index] = link.Attrs().Name
 		if err := collect(observe(LinkPrefix+link.Attrs().Name, describeLink(link.Attrs()))); err != nil {
 			return source.Update{}, err
@@ -105,6 +108,12 @@ func (w *watcher) readAll() (source.Update, error) {
 	for _, neighbour := range neighbours {
 		if err := collect(w.observeNeighbour(neighbour)); err != nil {
 			return source.Update{}, err
+		}
+	}
+	for subject, device := range w.neighbours {
+		if !present[device] {
+			delete(w.neighbours, subject)
+			update.Observations = append(update.Observations, source.ObserveGone(source.Network, subject))
 		}
 	}
 
@@ -129,6 +138,9 @@ func (w *watcher) convertAddressEvent(event netlink.AddrUpdate) ([]source.Observ
 
 func (w *watcher) convertLinkEvent(event netlink.LinkUpdate) ([]source.Observation, error) {
 	attributes := event.Attrs()
+	if event.Family == unix.AF_BRIDGE {
+		return nil, nil // the link has only joined or left a bridge
+	}
 	w.linkNames[attributes.Index] = attributes.Name
 	if event.Header.Type == unix.RTM_DELLINK {
 		return []source.Observation{source.ObserveGone(source.Network, LinkPrefix+attributes.Name)}, nil
@@ -189,7 +201,10 @@ func (w *watcher) observeNeighbour(neighbour netlink.Neigh) ([]source.Observatio
 	}
 	device := w.nameLink(neighbour.LinkIndex)
 
-	return observe(NeighbourPrefix+neighbour.IP.String()+" dev "+device, Neighbour{
+	subject := NeighbourPrefix + neighbour.IP.String() + " dev " + device
+	w.neighbours[subject] = device
+
+	return observe(subject, Neighbour{
 		Address:         neighbour.IP.String(),
 		HardwareAddress: neighbour.HardwareAddr.String(),
 		Device:          device,
