@@ -19,6 +19,7 @@ import (
 	"github.com/rkulik/flight-recorder/internal/record"
 	"github.com/rkulik/flight-recorder/internal/source"
 	"github.com/rkulik/flight-recorder/internal/source/network"
+	"github.com/rkulik/flight-recorder/internal/source/services"
 	"github.com/rkulik/flight-recorder/internal/store"
 )
 
@@ -86,11 +87,14 @@ func runRecorder(ctx context.Context) error {
 	defer ticker.Stop()
 	recorder := &record.Recorder{
 		Store:     recording,
-		Sources:   []source.Source{network.New()},
+		Sources:   []source.Source{network.New(), services.New()},
 		BootID:    strings.TrimSpace(string(bootID)),
+		BootTime:  time.Now().Add(-clock.System{}.Uptime()),
 		Clock:     clock.System{},
 		Ticks:     ticker.C,
 		Retention: settings.Retention(),
+
+		IsShuttingDown: services.IsShuttingDown,
 	}
 
 	return recorder.Run(ctx)

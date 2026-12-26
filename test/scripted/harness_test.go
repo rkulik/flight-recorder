@@ -41,6 +41,13 @@ func (c *scriptedClock) Uptime() time.Duration {
 	return c.uptime
 }
 
+func (c *scriptedClock) Read() (time.Time, time.Duration) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	return c.now, c.uptime
+}
+
 func (c *scriptedClock) pass(duration time.Duration) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
@@ -131,8 +138,11 @@ type server struct {
 	path     string
 	clock    *scriptedClock
 	network  *scriptedSource
+	services *scriptedSource
+	others   []source.Source
 	settings config.Config
 	bootID   string
+	isDown   bool
 	ticks    chan time.Time
 	stop     func()
 	tools    *mcp.ClientSession
@@ -145,6 +155,7 @@ func newServer(t *testing.T) *server {
 		path:     filepath.Join(t.TempDir(), "recording.db"),
 		clock:    &scriptedClock{now: at("17:00"), uptime: time.Hour},
 		network:  newScriptedSource(source.Network),
+		services: newScriptedSource(source.Services),
 		settings: config.Default(),
 		bootID:   "boot-1",
 	}
@@ -176,11 +187,14 @@ func (s *server) startRecorder() {
 	s.ticks = make(chan time.Time)
 	recorder := &record.Recorder{
 		Store:     recording,
-		Sources:   []source.Source{s.network},
+		Sources:   append([]source.Source{s.network, s.services}, s.others...),
 		BootID:    s.bootID,
+		BootTime:  s.clock.Now(),
 		Clock:     s.clock,
 		Ticks:     s.ticks,
 		Retention: s.settings.Retention(),
+
+		IsShuttingDown: func(context.Context) bool { return s.isDown },
 	}
 	done := make(chan struct{})
 	go func() {
@@ -195,7 +209,12 @@ func (s *server) startRecorder() {
 		<-done
 		_ = recording.Close()
 	}
+	s.waitForSession()
+}
+
+func (s *server) waitForSession() {
 	<-s.network.started
+	<-s.services.started
 }
 
 // cutPower keeps what is on the disk and nothing else, as the recorder gets no chance to end its session.
@@ -215,7 +234,7 @@ func (s *server) cutPower() {
 
 func (s *server) pass(duration time.Duration) {
 	for duration > 0 {
-		step := min(duration, record.Interval)
+		step := min(duration, 2*record.Interval)
 		s.clock.pass(step)
 		duration -= step
 		if s.stop != nil {
@@ -252,6 +271,10 @@ type entry struct {
 func (e entry) String() string {
 	if e.Type == "gap" {
 		return "gap " + shorten(e.From) + "-" + shorten(e.To)
+	}
+
+	if e.Subject == "boot" {
+		return shorten(e.Time) + " boot"
 	}
 
 	return shorten(e.Time) + " " + e.Subject + " " + string(e.Before) + "->" + string(e.After)

@@ -17,6 +17,7 @@ import (
 
 const getStateDescription = `Shows what this server looks like now or looked like at an earlier time, with the problems first. ` +
 	`Use it to find out what is wrong at one moment, or call it for two times to compare a fault with what was normal before. ` +
+	`Services that are not listed are stopped. ` +
 	`"since" is when something took on its value, as far as it was recorded. ` +
 	`Use list_system_changes instead if you do not know when a fault began, and search_logs for why something happened.`
 
@@ -30,6 +31,8 @@ type systemState struct {
 	Notice   string      `json:"notice,omitempty"`
 	Problems []problem   `json:"problems"`
 	Network  []stateItem `json:"network"`
+	Services []stateItem `json:"services"`
+	System   []stateItem `json:"system"`
 }
 
 type stateItem struct {
@@ -111,15 +114,19 @@ func (s *Server) describeState(latest []store.Change, moment time.Time, now time
 	if err != nil {
 		return nil, err
 	}
+	failures, err := findFailedServices(latest)
+	if err != nil {
+		return nil, err
+	}
 	described := &systemState{
 		clockReading: readClock(now),
 		Time:         formatTime(moment),
-		Problems:     []problem{},
-		Network:      []stateItem{},
 	}
 	budget := &budget{left: s.Settings.MaxAnswerLength}
-	described.Problems = fit(budget, networkState.findProblems())
+	described.Problems = fit(budget, append(networkState.findProblems(), failures...))
+	described.System = fit(budget, listItems(latest, source.System, []string{store.BootSubject}))
 	described.Network = fit(budget, listItems(latest, source.Network, network.SubjectPrefixes))
+	described.Services = fit(budget, listItems(latest, source.Services, []string{""}))
 	if budget.leftOut > 0 {
 		described.Notice = fmt.Sprintf("The answer would be too long, so %d entries were left out. "+
 			"list_system_changes shows what changed in a period, including entries left out here.", budget.leftOut)

@@ -30,9 +30,12 @@ type Recorder struct {
 	Store     *store.Store
 	Sources   []source.Source
 	BootID    string
+	BootTime  time.Time
 	Clock     clock.Clock
 	Ticks     <-chan time.Time
 	Retention time.Duration
+
+	IsShuttingDown func(context.Context) bool
 }
 
 // interruption ends a session: from here on, the recorder cannot be sure to have seen everything.
@@ -78,6 +81,9 @@ func (r *Recorder) Run(ctx context.Context) error {
 			return r.endSession(ctx, current)
 		}
 		slog.Warn("the recording was interrupted and starts again", "reason", interrupted)
+		if r.Clock.Uptime()-current.startedUptime < retryDelay {
+			sleep(ctx, retryDelay)
+		}
 		previous = interrupted
 	}
 
@@ -89,7 +95,11 @@ func (r *Recorder) beginSession(ctx context.Context, previous *interruption) (*s
 	if err != nil {
 		return nil, err
 	}
-	now, uptime := r.Clock.Now(), r.Clock.Uptime()
+	sessions, err := r.Store.ReadSessions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	now, uptime := r.Clock.Read()
 	id, err := r.Store.BeginSession(ctx, r.BootID, now, previous.end)
 	if err != nil {
 		return nil, err
@@ -104,6 +114,9 @@ func (r *Recorder) beginSession(ctx context.Context, previous *interruption) (*s
 		if change.After != nil {
 			begun.known[subjectKey{change.Area, change.Subject}] = change.After
 		}
+	}
+	if err := begun.storeStart(ctx, r.BootID, r.BootTime, sessions); err != nil {
+		return nil, err
 	}
 	if previous.jump != nil {
 		if err := begun.storeJump(ctx, *previous.jump); err != nil {
@@ -165,7 +178,12 @@ func (r *Recorder) endSession(ctx context.Context, current *session) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), endTimeout)
 	defer cancel()
 
-	return r.Store.EndSession(ctx, current.id, r.Clock.Now(), store.Stopped)
+	end := store.Stopped
+	if r.IsShuttingDown(ctx) {
+		end = store.ShutDown
+	}
+
+	return r.Store.EndSession(ctx, current.id, r.Clock.Now(), end)
 }
 
 func createEmitter(ctx context.Context, area source.Area, deliveries chan<- delivery) func(source.Update) {

@@ -11,12 +11,18 @@ type Clock interface {
 	Now() time.Time
 	// Uptime also counts the time in which the server was suspended.
 	Uptime() time.Duration
+	// Read returns both for the same moment, so that they can be compared.
+	Read() (time.Time, time.Duration)
 }
 
 type System struct{}
 
 func (System) Now() time.Time {
 	return time.Now()
+}
+
+func (s System) Read() (time.Time, time.Duration) {
+	return s.Now(), s.Uptime()
 }
 
 func (System) Uptime() time.Duration {

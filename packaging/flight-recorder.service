@@ -2,7 +2,7 @@
 Description=Flight Recorder: records what changes on this server
 Documentation=https://github.com/rkulik/flight-recorder
 Wants=dbus.socket
-After=dbus.socket
+After=dbus.socket dbus.service
 
 [Service]
 ExecStart=/usr/bin/flight-recorder record

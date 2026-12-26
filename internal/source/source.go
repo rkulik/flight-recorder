@@ -10,9 +10,14 @@ import (
 type Area string
 
 const (
-	Network Area = "network"
-	System  Area = "system"
+	Network      Area = "network"
+	Services     Area = "services"
+	System       Area = "system"
+	Resources    Area = "resources"
+	Connectivity Area = "connectivity"
 )
+
+var Areas = []Area{Network, Services, System, Resources, Connectivity}
 
 // Observation says what one thing on the server looks like. A nil value means that it is gone.
 type Observation struct {

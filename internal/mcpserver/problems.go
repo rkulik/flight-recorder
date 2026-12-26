@@ -10,6 +10,7 @@ import (
 
 	"github.com/rkulik/flight-recorder/internal/source"
 	"github.com/rkulik/flight-recorder/internal/source/network"
+	"github.com/rkulik/flight-recorder/internal/source/services"
 	"github.com/rkulik/flight-recorder/internal/store"
 )
 
@@ -18,6 +19,31 @@ type problem struct {
 	Area    string `json:"area"`
 	Subject string `json:"subject,omitempty"`
 	Since   string `json:"since,omitempty"`
+}
+
+func findFailedServices(latest []store.Change) ([]problem, error) {
+	var problems []problem
+	for _, change := range latest {
+		if change.Area != source.Services || change.After == nil {
+			continue
+		}
+		var service services.Service
+		if err := json.Unmarshal(change.After, &service); err != nil {
+			return nil, fmt.Errorf("decode %s: %w", change.Subject, err)
+		}
+		found := problem{Area: string(source.Services), Subject: change.Subject, Since: formatTime(change.Time)}
+		switch service.State {
+		case services.StateFailed:
+			found.Problem = "the service failed: " + service.Result
+		case services.StateRestarting:
+			found.Problem = "the service failed and is about to be restarted: " + service.Result
+		default:
+			continue
+		}
+		problems = append(problems, found)
+	}
+
+	return problems, nil
 }
 
 type networkState struct {

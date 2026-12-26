@@ -40,8 +40,12 @@ CREATE INDEX changes_by_time ON changes (time);
 CREATE INDEX changes_by_subject ON changes (area, subject, id);
 `
 
-// ClockSubject names the changes that describe a jump of the clock.
-const ClockSubject = "clock"
+const (
+	// ClockSubject names the changes that describe a jump of the clock.
+	ClockSubject = "clock"
+	// BootSubject names the changes that describe a start of the server.
+	BootSubject = "boot"
+)
 
 type Kind string
 
@@ -57,6 +61,7 @@ type End string
 const (
 	Unexpected   End = ""
 	Stopped      End = "stopped"
+	ShutDown     End = "shut_down"
 	EventsLost   End = "events_lost"
 	WriteFailed  End = "write_failed"
 	ClockJumped  End = "clock_jumped"
@@ -274,14 +279,15 @@ func (s *Store) ReadStateAt(ctx context.Context, session int64, moment time.Time
 type Period struct {
 	From  time.Time
 	To    time.Time
+	Area  source.Area // empty for all areas
 	After int64
 	Limit int
 }
 
 func (s *Store) ReadPeriod(ctx context.Context, period Period) ([]Change, error) {
 	return s.readChanges(ctx, `SELECT id, session, time, area, subject, before, after, kind FROM changes
-		WHERE time >= ? AND time <= ? AND kind != ? AND id > ? ORDER BY id LIMIT ?`,
-		period.From.UnixMilli(), period.To.UnixMilli(), Initial, period.After, period.Limit)
+		WHERE time >= ? AND time <= ? AND kind != ? AND id > ? AND (? = '' OR area = ?) ORDER BY id LIMIT ?`,
+		period.From.UnixMilli(), period.To.UnixMilli(), Initial, period.After, period.Area, period.Area, period.Limit)
 }
 
 func (s *Store) readChanges(ctx context.Context, query string, arguments ...any) ([]Change, error) {

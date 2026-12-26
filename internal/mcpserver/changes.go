@@ -5,19 +5,23 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/rkulik/flight-recorder/internal/record"
+	"github.com/rkulik/flight-recorder/internal/source"
 	"github.com/rkulik/flight-recorder/internal/store"
 )
 
 const (
 	listChangesDescription = `Lists what changed on this server in a period, in the order in which it happened. ` +
 		`Start here to find out when a fault began and what happened around it. ` +
-		`A change without "before" is something that appeared, one without "after" is something that is gone. ` +
+		`A change without "before" is something that appeared, one without "after" is something that is gone or a service that was stopped. ` +
+		`Short successful runs of services are not listed. ` +
 		`An entry of the type "gap" is a time in which nothing was recorded, so it does not mean that nothing happened; ` +
 		`"found_after_gap" marks changes that happened somewhere in the gap before them. ` +
 		`Use get_system_state for what the server looks like at one moment, and search_logs for why something happened.`
@@ -31,6 +35,7 @@ const (
 type listChangesInput struct {
 	From   string `json:"from,omitempty" jsonschema:"start of the period, RFC 3339 with an offset, such as 2026-01-31T17:45:00+01:00; required unless a cursor is given"`
 	To     string `json:"to,omitempty" jsonschema:"end of the period, RFC 3339 with an offset; default: now"`
+	Area   string `json:"area,omitempty" jsonschema:"only list changes of one area: network, services, system (starts of the server and clock jumps), resources or connectivity; default: all"`
 	Cursor string `json:"cursor,omitempty" jsonschema:"next_cursor of the previous answer; everything else is taken from that request"`
 }
 
@@ -65,6 +70,7 @@ type position struct {
 type changeRequest struct {
 	From  int64    `json:"from"`
 	To    int64    `json:"to"`
+	Area  string   `json:"area,omitempty"`
 	After position `json:"after"`
 }
 
@@ -97,7 +103,7 @@ func (s *Server) listChanges(ctx context.Context, input listChangesInput) (*chan
 	}
 	from, to := time.UnixMilli(request.From), time.UnixMilli(request.To)
 	changes, err := recording.ReadPeriod(ctx, store.Period{
-		From: from, To: to, After: request.After.Change, Limit: s.Settings.MaxAnswerLength/shortestEntry + 1,
+		From: from, To: to, Area: source.Area(request.Area), After: request.After.Change, Limit: s.Settings.MaxAnswerLength/shortestEntry + 1,
 	})
 	if err != nil {
 		return nil, err
@@ -119,7 +125,11 @@ func createChangeRequest(input listChangesInput, now time.Time) (changeRequest, 
 		return changeRequest{}, err
 	}
 
-	return changeRequest{From: from.UnixMilli(), To: to.UnixMilli()}, nil
+	if input.Area != "" && !slices.Contains(source.Areas, source.Area(input.Area)) {
+		return changeRequest{}, fmt.Errorf("the area %q does not exist: use network, services, system, resources, connectivity, or none for all", input.Area)
+	}
+
+	return changeRequest{From: from.UnixMilli(), To: to.UnixMilli(), Area: input.Area}, nil
 }
 
 func (s *Server) createPage(entries []entry, request changeRequest, now time.Time) (*changeList, error) {
@@ -222,6 +232,8 @@ func explainEnd(end store.End) string {
 	switch end {
 	case store.Stopped:
 		return "the recorder was stopped"
+	case store.ShutDown:
+		return "the server was shut down"
 	case store.EventsLost:
 		return "changes were lost, for example because they came in faster than they could be recorded"
 	case store.WriteFailed:

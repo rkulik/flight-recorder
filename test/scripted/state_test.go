@@ -18,10 +18,16 @@ const (
 )
 
 type state struct {
-	Time     string    `json:"time"`
-	Problems []problem `json:"problems"`
-	Network  []item    `json:"network"`
-	Notice   string    `json:"notice"`
+	Time      string    `json:"time"`
+	Problems  []problem `json:"problems"`
+	Network   []item    `json:"network"`
+	Services  []item    `json:"services"`
+	Resources struct {
+		Measurement map[string]any `json:"measurement"`
+		Limits      []item         `json:"limits"`
+	} `json:"resources"`
+	Connectivity []item `json:"connectivity"`
+	Notice       string `json:"notice"`
 }
 
 type problem struct {

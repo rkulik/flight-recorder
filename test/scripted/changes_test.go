@@ -33,9 +33,10 @@ func TestChangesFromBeforeARestartAreStillListed(t *testing.T) {
 	expectEntries(t, listed,
 		"17:05 "+route+" "+viaLAN+"->",
 		"gap 17:10-17:20",
+		"17:20 boot",
 		"17:20 "+route+" ->"+viaWLAN,
 	)
-	if listed[0].FoundAfterGap || !listed[2].FoundAfterGap {
+	if listed[0].FoundAfterGap || !listed[3].FoundAfterGap {
 		t.Errorf("only the last change was found after a gap: %+v", listed)
 	}
 	if listed[1].Reason != "the recorder was stopped" {
@@ -77,7 +78,7 @@ func TestLostEventsAreAGap(t *testing.T) {
 	server.clock.pass(20 * time.Second)
 	server.network.become(route, viaWLAN)
 	server.network.failures <- errors.New("lost")
-	<-server.network.started
+	server.waitForSession()
 
 	listed := server.listSince("17:00").Entries
 
@@ -95,7 +96,7 @@ func TestClockJumpIsAChangeAndKeepsTheOrder(t *testing.T) {
 	server.pass(time.Minute)
 	server.clock.jump(-30 * time.Minute)
 	server.ticks <- server.clock.Now()
-	<-server.network.started
+	server.waitForSession()
 	server.network.change(route, viaWLAN)
 	server.pass(40 * time.Minute)
 

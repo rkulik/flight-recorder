@@ -34,7 +34,7 @@ type session struct {
 
 // checkClock compares the time of day with the time that has passed since the session began.
 func (s *session) checkClock() *interruption {
-	now, uptime := s.clock.Now(), s.clock.Uptime()
+	now, uptime := s.clock.Read()
 	expected := s.started.Add(uptime - s.startedUptime)
 	if now.Sub(expected).Abs() > jumpThreshold {
 		jump := &clockJump{expected: expected, actual: now}
@@ -58,6 +58,44 @@ func (s *session) beat(ctx context.Context, retention time.Duration) error {
 	s.lastDeletion = s.lastSeen
 
 	return s.store.DeleteBefore(ctx, s.clock.Now().Add(-retention))
+}
+
+type boot struct {
+	Started          string `json:"started"`
+	PreviousShutdown string `json:"previous_shutdown,omitempty"`
+}
+
+// storeStart records a start of the server unless an earlier session already did.
+func (s *session) storeStart(ctx context.Context, bootID string, started time.Time, earlier []store.Session) error {
+	described, kind := boot{Started: started.Format(time.RFC3339)}, store.Initial
+	if len(earlier) > 0 {
+		last := earlier[len(earlier)-1]
+		if last.BootID == bootID {
+			return nil
+		}
+		described.PreviousShutdown, kind = describeShutdown(last.End), store.FoundAfterGap
+	}
+	encoded, err := json.Marshal(described)
+	if err != nil {
+		return err
+	}
+	key := subjectKey{source.System, store.BootSubject}
+
+	return s.write(ctx, []store.Change{{
+		Time: s.started, Area: key.area, Subject: key.subject, Before: s.known[key], After: encoded, Kind: kind,
+	}})
+}
+
+// describeShutdown cannot tell what happened after the recorder was stopped on its own.
+func describeShutdown(end store.End) string {
+	switch end {
+	case store.ShutDown:
+		return "clean"
+	case store.Stopped:
+		return "unknown"
+	default:
+		return "not clean"
+	}
 }
 
 func (s *session) storeJump(ctx context.Context, jump clockJump) error {

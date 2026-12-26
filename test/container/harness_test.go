@@ -58,7 +58,7 @@ type server struct {
 
 func startServer(t *testing.T) *server {
 	t.Helper()
-	output, err := exec.Command("docker", "run", "--detach", "--rm",
+	output, err := exec.Command("docker", "run", "--detach",
 		"--cap-add", "NET_ADMIN", "--cap-add", "SYS_ADMIN",
 		"--security-opt", "apparmor=unconfined", "--security-opt", "seccomp=unconfined",
 		"--cgroupns", "private", "--tmpfs", "/run", "--tmpfs", "/run/lock",
@@ -76,6 +76,14 @@ func startServer(t *testing.T) *server {
 	})
 
 	return started
+}
+
+// restart shuts the server down properly and starts it again. The kernel, and with it the boot id, stays the same.
+func (s *server) restart() {
+	s.t.Helper()
+	if output, err := exec.Command("docker", "restart", "--time", "30", s.id).CombinedOutput(); err != nil {
+		s.t.Fatalf("restart container: %v\n%s", err, output)
+	}
 }
 
 func (s *server) run(command string) string {
