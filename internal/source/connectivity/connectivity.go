@@ -59,7 +59,7 @@ func (s *Source) Run(ctx context.Context, emit func(source.Update)) error {
 	for {
 		checks, err := s.check(ctx)
 		if ctx.Err() != nil {
-			return nil // the checks were cut short, so their results mean nothing
+			return nil //nolint:nilerr // the checks were cut short, so their results mean nothing
 		}
 		if err != nil {
 			return err

@@ -12,6 +12,7 @@ import (
 
 	"github.com/rkulik/flight-recorder/internal/clock"
 	"github.com/rkulik/flight-recorder/internal/config"
+	"github.com/rkulik/flight-recorder/internal/journal"
 	"github.com/rkulik/flight-recorder/internal/store"
 )
 
@@ -22,12 +23,14 @@ type Server struct {
 	Version      string
 	Settings     config.Config
 	Clock        clock.Clock
+	Journal      journal.Journal
 }
 
 func (s *Server) Run(ctx context.Context, transport mcp.Transport) error {
 	server := mcp.NewServer(&mcp.Implementation{Name: "flight-recorder", Title: "Flight Recorder", Version: s.Version}, nil)
 	s.addGetState(server)
 	s.addListChanges(server)
+	s.addSearchLogs(server)
 
 	return server.Run(ctx, transport)
 }
