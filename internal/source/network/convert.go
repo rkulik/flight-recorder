@@ -146,6 +146,10 @@ func (w *watcher) convertLinkEvent(event netlink.LinkUpdate) ([]source.Observati
 		return []source.Observation{source.ObserveGone(source.Network, LinkPrefix+attributes.Name)}, nil
 	}
 
+	if attributes.MTU == 0 {
+		return nil, nil // a Wi-Fi event, such as a scan, that leaves out what has not changed
+	}
+
 	return observe(LinkPrefix+attributes.Name, describeLink(attributes))
 }
 
