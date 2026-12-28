@@ -27,7 +27,7 @@ linters:
         - name: unused-receiver
   exclusions:
     rules:
-      - path: ^test/
+      - path: (^test/|_test\.go$)
         linters: [gosec, noctx]
 formatters:
   enable: [gofumpt, goimports]

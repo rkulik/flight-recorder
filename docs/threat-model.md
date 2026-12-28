@@ -26,7 +26,7 @@ This holds for what goes *through* Flight Recorder. **An agent that can run comm
 
 Programs sometimes log passwords and keys. What the agent reads is usually sent to the provider of its AI model.
 
-- Known formats are replaced by `[hidden]`: values after names like `password` or `api_key`, passwords in URLs, `Authorization` headers, private keys, and tokens of common providers.
+- Known formats are replaced by `[hidden]`: values after names like `password` or `api_key`, passwords in URLs, `Authorization` headers, cookies, private keys, and tokens of common providers.
 - The search text is compared after that, so a search cannot be used to guess a hidden secret.
 - **This cannot be complete.** A password without a telling name next to it is not recognised. The main protection is to allow only services that do not log secrets.
 

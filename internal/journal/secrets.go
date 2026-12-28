@@ -28,6 +28,7 @@ type secretFormat struct {
 var secretFormats = []secretFormat{
 	{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`), hidden},
 	{regexp.MustCompile(`(?i)(\b(?:proxy-)?authorization` + separatorPattern + `)[^\n]+`), "${1}" + hidden},
+	{regexp.MustCompile(`(?i)([\w-]*cookie` + separatorPattern + `)[^\n]+`), "${1}" + hidden},
 	{regexp.MustCompile(`(?i)\b(bearer|basic)\s+[\w+/=.~-]{8,}`), "${1} " + hidden},
 	{regexp.MustCompile(`(\b[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]*:)\S+@`), "${1}" + hidden + "@"},
 	{regexp.MustCompile(`\beyJ[\w-]+\.[\w-]+(?:\.[\w-]*)?`), hidden},
