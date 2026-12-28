@@ -17,8 +17,9 @@ type Clock interface {
 
 type System struct{}
 
+// Now leaves out the monotonic reading. Go would otherwise compare times by it, which hides every jump of the clock.
 func (System) Now() time.Time {
-	return time.Now()
+	return time.Now().Round(0)
 }
 
 func (s System) Read() (time.Time, time.Duration) {
