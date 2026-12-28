@@ -77,11 +77,7 @@ func (s *Server) addListChanges(server *mcp.Server) {
 		Name:        "list_system_changes",
 		Description: listChangesDescription,
 		Annotations: readOnly(),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input listChangesInput) (*mcp.CallToolResult, any, error) {
-		answer, err := s.listChanges(ctx, input)
-
-		return nil, answer, err
-	})
+	}, answerAsText(s.listChanges))
 }
 
 func (s *Server) listChanges(ctx context.Context, input listChangesInput) (*changeList, error) {

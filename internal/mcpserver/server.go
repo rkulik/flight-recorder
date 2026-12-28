@@ -3,6 +3,7 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -97,6 +98,23 @@ func parseTime(name string, value string, now time.Time) (time.Time, error) {
 	}
 
 	return parsed, nil
+}
+
+// answerAsText keeps the library from sending every answer twice, as text and as structured content,
+// which would take up twice the longest allowed answer.
+func answerAsText[Input, Answer any](answer func(context.Context, Input) (Answer, error)) mcp.ToolHandlerFor[Input, any] {
+	return func(ctx context.Context, _ *mcp.CallToolRequest, input Input) (*mcp.CallToolResult, any, error) {
+		answered, err := answer(ctx, input)
+		if err != nil {
+			return nil, nil, err
+		}
+		encoded, err := json.Marshal(answered)
+		if err != nil {
+			return nil, nil, err
+		}
+
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(encoded)}}}, nil, nil
+	}
 }
 
 func readOnly() *mcp.ToolAnnotations {

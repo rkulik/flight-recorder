@@ -59,11 +59,7 @@ func (s *Server) addGetState(server *mcp.Server) {
 		Name:        "get_system_state",
 		Description: getStateDescription,
 		Annotations: readOnly(),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input getStateInput) (*mcp.CallToolResult, any, error) {
-		answer, err := s.getState(ctx, input)
-
-		return nil, answer, err
-	})
+	}, answerAsText(s.getState))
 }
 
 func (s *Server) getState(ctx context.Context, input getStateInput) (*systemState, error) {

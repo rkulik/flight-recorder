@@ -65,11 +65,7 @@ func (s *Server) addSearchLogs(server *mcp.Server) {
 		Name:        "search_logs",
 		Description: searchLogsDescription,
 		Annotations: readOnly(),
-	}, func(ctx context.Context, _ *mcp.CallToolRequest, input searchLogsInput) (*mcp.CallToolResult, any, error) {
-		answer, err := s.searchLogs(ctx, input)
-
-		return nil, answer, err
-	})
+	}, answerAsText(s.searchLogs))
 }
 
 func (s *Server) searchLogs(ctx context.Context, input searchLogsInput) (*logAnswer, error) {
