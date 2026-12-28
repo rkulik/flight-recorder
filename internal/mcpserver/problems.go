@@ -110,6 +110,7 @@ type networkState struct {
 	routes     []network.Route
 	goneRoutes []goneRoute
 	addresses  []localAddress
+	linksDown  map[string]bool
 }
 
 type goneRoute struct {
@@ -124,7 +125,7 @@ type localAddress struct {
 }
 
 func decodeNetwork(latest []store.Change) (networkState, error) {
-	var state networkState
+	state := networkState{linksDown: map[string]bool{}}
 	for _, change := range latest {
 		if change.Area != source.Network || change.Subject == store.RecordingSubject {
 			continue
@@ -136,6 +137,8 @@ func decodeNetwork(latest []store.Change) (networkState, error) {
 			err = state.addRoute(change)
 		case strings.HasPrefix(change.Subject, network.AddressPrefix) && change.After != nil:
 			err = state.addAddress(change)
+		case strings.HasPrefix(change.Subject, network.LinkPrefix) && change.After != nil:
+			err = state.addLink(change)
 		}
 		if err != nil {
 			return networkState{}, fmt.Errorf("decode %s: %w", change.Subject, err)
@@ -179,6 +182,16 @@ func (n *networkState) addAddress(change store.Change) error {
 	return nil
 }
 
+func (n *networkState) addLink(change store.Change) error {
+	var link network.Link
+	if err := json.Unmarshal(change.After, &link); err != nil {
+		return err
+	}
+	n.linksDown[strings.TrimPrefix(change.Subject, network.LinkPrefix)] = !link.Up
+
+	return nil
+}
+
 func (n *networkState) findProblems() []problem {
 	problems := []problem{}
 	if !n.isRecorded {
@@ -192,14 +205,15 @@ func (n *networkState) findProblems() []problem {
 		})
 	}
 	for _, address := range n.addresses {
-		if isRoutable := address.prefix.Addr().Is4() && !address.prefix.IsSingleIP(); !isRoutable {
+		// A link that is switched off keeps its addresses but not its routes.
+		if isRoutable := address.prefix.Addr().Is4() && !address.prefix.IsSingleIP() && !n.linksDown[address.Device]; !isRoutable {
 			continue
 		}
 		destination := address.prefix.Masked().String()
 		leadsThere := func(route network.Route) bool {
 			return route.Destination == destination && route.Device == address.Device
 		}
-		if !slices.ContainsFunc(n.routes, leadsThere) {
+		if !n.hasRoute(leadsThere) {
 			problems = append(problems, problem{
 				Problem: fmt.Sprintf("the server has the address %s on %s, but its own network %s has no route, so devices there cannot reach the server",
 					address.Address.Address, address.Device, destination),
@@ -211,20 +225,36 @@ func (n *networkState) findProblems() []problem {
 	return problems
 }
 
-// hasDefaultRoute asks for IPv4 unless the server only uses IPv6.
-// A server that has just lost its last IPv4 address still counts as using IPv4.
+// hasRoute accepts a route of another table only if the main table never had one, as it is with a VRF:
+// the other tables are used for some connections only.
+func (n *networkState) hasRoute(matches func(network.Route) bool) bool {
+	isInMainTable := func(route network.Route) bool { return route.Table == 0 && matches(route) }
+	hasLostIt := slices.ContainsFunc(n.goneRoutes, func(gone goneRoute) bool { return isInMainTable(gone.Route) })
+
+	return slices.ContainsFunc(n.routes, func(route network.Route) bool {
+		return isInMainTable(route) || !hasLostIt && matches(route)
+	})
+}
+
+// hasDefaultRoute asks for IPv4 unless the server only reaches others over IPv6.
+// A server that has just lost its last IPv4 address still counts as using IPv4,
+// but IPv4 addresses on other links, such as those of containers, do not.
 func (n *networkState) hasDefaultRoute() bool {
 	isIPv4 := func(route network.Route) bool {
 		return isDefaultRoute(route) && route.Destination == network.DefaultIPv4
 	}
-	usesIPv4 := slices.ContainsFunc(n.addresses, func(address localAddress) bool { return address.prefix.Addr().Is4() }) ||
-		slices.ContainsFunc(n.goneRoutes, func(gone goneRoute) bool { return isIPv4(gone.Route) })
+	hasLostIPv4 := slices.ContainsFunc(n.goneRoutes, func(gone goneRoute) bool { return isIPv4(gone.Route) })
+	hasIPv4Address := func(device string) bool {
+		return slices.ContainsFunc(n.addresses, func(address localAddress) bool {
+			return address.Device == device && address.prefix.Addr().Is4()
+		})
+	}
 	usesIPv6 := slices.ContainsFunc(n.addresses, func(address localAddress) bool {
 		return address.prefix.Addr().Is6() && !address.prefix.Addr().IsLinkLocalUnicast()
 	})
 
 	return slices.ContainsFunc(n.routes, func(route network.Route) bool {
-		return isIPv4(route) || !usesIPv4 && usesIPv6 && isDefaultRoute(route)
+		return isIPv4(route) || !hasLostIPv4 && usesIPv6 && isDefaultRoute(route) && !hasIPv4Address(route.Device)
 	})
 }
 
