@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -133,17 +134,25 @@ func (s *server) connectAs(user string) *mcp.ClientSession {
 }
 
 type systemState struct {
-	Problems []struct {
-		Problem string `json:"problem"`
-		Subject string `json:"subject"`
-	} `json:"problems"`
-	Network []struct {
+	Problems []problem `json:"problems"`
+	Network  []struct {
 		Subject string `json:"subject"`
 	} `json:"network"`
 	Connectivity []struct {
 		Subject string         `json:"subject"`
 		Value   map[string]any `json:"value"`
 	} `json:"connectivity"`
+}
+
+type problem struct {
+	Problem string `json:"problem"`
+	Area    string `json:"area"`
+	Subject string `json:"subject"`
+}
+
+// networkProblems leaves out what depends on the computer the tests run on, such as its temperature.
+func (s systemState) networkProblems() []problem {
+	return slices.DeleteFunc(slices.Clone(s.Problems), func(listed problem) bool { return listed.Area != "network" })
 }
 
 type changeList struct {

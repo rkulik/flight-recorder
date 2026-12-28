@@ -79,8 +79,8 @@ func TestStateReportsAMissingRouteOnlyAfterItDisappeared(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if len(state.Problems) != 2 {
-			return fmt.Errorf("want both missing routes, got %+v", state.Problems)
+		if problems := state.networkProblems(); len(problems) != 2 {
+			return fmt.Errorf("want both missing routes, got %+v", problems)
 		}
 
 		return nil
@@ -89,7 +89,7 @@ func TestStateReportsAMissingRouteOnlyAfterItDisappeared(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(state.Problems) != 0 {
-		t.Errorf("want no problems before the routes were removed, got %+v", state.Problems)
+	if problems := state.networkProblems(); len(problems) != 0 {
+		t.Errorf("want no problems before the routes were removed, got %+v", problems)
 	}
 }

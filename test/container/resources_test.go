@@ -49,7 +49,7 @@ func TestUnknownSettingIsRefused(t *testing.T) {
 	t.Parallel()
 	server := startServer(t)
 	server.run(`mkdir -p /etc/flight-recorder && echo 'retention = 5' > /etc/flight-recorder/config.toml`)
-	server.run(`! flight-recorder mcp 2> /tmp/error < /dev/null && grep --quiet 'unknown setting "retention"' /tmp/error`)
+	server.run(`! output=$(flight-recorder mcp 2>&1 < /dev/null) && echo "$output" | grep --quiet 'unknown setting "retention"'`)
 }
 
 func TestRouterThatDisappearsIsAProblem(t *testing.T) {
