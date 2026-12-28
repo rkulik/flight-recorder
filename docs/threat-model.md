@@ -49,4 +49,4 @@ An administrator, or an attacker with administrator rights, can change or delete
 
 ## Reporting a problem
 
-Please report security problems through “Report a vulnerability” in the Security tab of the repository and not as a public issue.
+See the [security policy](../SECURITY.md).
