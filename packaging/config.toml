@@ -5,7 +5,7 @@
 # Whatever they log may be sent to the provider of your AI agent, so choose carefully.
 # log_services = []
 
-# Records older than this many days are deleted.
+# Records older than this many days are deleted. The most is 36500.
 # retention_days = 30
 
 # The longest answer an agent gets, in characters.

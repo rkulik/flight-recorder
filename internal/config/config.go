@@ -14,6 +14,8 @@ import (
 
 const (
 	minAnswerLength = 2000
+	// Far longer periods do not fit into a time.Duration.
+	maxRetentionDays = 36500
 	// A value counts as normal again 5 below its limit, which must be possible to reach.
 	minLimit = 6
 
@@ -85,8 +87,8 @@ func (c Config) Retention() time.Duration {
 }
 
 func (c Config) validate() error {
-	if c.RetentionDays < 1 {
-		return errors.New("retention_days must be at least 1")
+	if c.RetentionDays < 1 || c.RetentionDays > maxRetentionDays {
+		return fmt.Errorf("retention_days must be between 1 and %d", maxRetentionDays)
 	}
 	if c.MaxAnswerLength < minAnswerLength {
 		return fmt.Errorf("max_answer_length must be at least %d", minAnswerLength)
